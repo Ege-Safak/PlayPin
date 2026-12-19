@@ -14,6 +14,7 @@ fi
 ./Bridge/build.sh "$contents"
 cp Resources/Info.plist "$contents/"
 cp .build/PlayPin.icns "$contents/Resources/"
+cp LICENSE "$contents/Resources/PlayPin-LICENSE.txt"
 xcrun swiftc -swift-version 6 -Osize -whole-module-optimization -target "$(uname -m)-apple-macos14.0" \
     -Xlinker -dead_strip -Xlinker -x main.swift Sources/*.swift -o "$contents/MacOS/PlayPin"
 codesign -f -s - "$app"

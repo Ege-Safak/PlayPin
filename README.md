@@ -2,6 +2,10 @@
   <img src="Screenshots/cards.png" width="301" height="360" alt="PlayPin in Cards mode with separate playback controls for Spotify and Brave">
 </p>
 
+<p align="center">
+  <a href="https://buymeacoffee.com/egesafak"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" width="132" alt="Buy me a coffee"></a>
+</p>
+
 # PlayPin
 
 PlayPin keeps playback controls in your Mac’s menu bar, even when the music stops.
@@ -35,5 +39,13 @@ When another player is active, macOS may ask for **Automation** permission so Pl
 ## Development
 
 Run `./test.sh` to test PlayPin. After building, run `./test.sh --menu --live --routing` for the full test suite.
+
+## Support
+
+If you enjoy using PlayPin, you can [buy me a coffee](https://buymeacoffee.com/egesafak).
+
+## License
+
+PlayPin is licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`).
 
 PlayPin uses a modified version of [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter), licensed under the [BSD 3-Clause license](Bridge/LICENSE).

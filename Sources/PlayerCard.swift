@@ -160,43 +160,50 @@ private struct CardButtonStyle: ButtonStyle {
 private struct Scrubber: View {
     let player: Player
     @GestureState private var drag: CGFloat?
+    @State private var now = Date().timeIntervalSince1970
     @State private var hovering = false
 
     var body: some View {
         let state = player.state
         let width: CGFloat = state.duration >= 36_000 ? 42 : state.duration >= 3_600 ? 36 : state.duration >= 600 ? 29 : 23
-        TimelineView(.animation(minimumInterval: 1.0 / 10, paused: !state.clockAdvances || state.duration == 0)) { frame in
-            let position = drag.map { Double($0) * state.duration } ?? state.position(at: frame.date.timeIntervalSince1970)
-            let elapsed = state.duration > 0 ? Playback.clock(position) : "–:––"
-            let label = state.endLabel(position: position, showTotal: player.showTotal)
-            HStack(spacing: 8) {
-                Text(verbatim: elapsed)
-                    .frame(width: width, alignment: .leading)
-                    .offset(y: 0.5)
-                    .accessibilityHidden(true)
-                track(state: state, position: position)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Playback position")
-                    .accessibilityValue(state.duration > 0 ? "\(elapsed) of \(Playback.clock(state.duration))" : "Unavailable")
-                    .accessibilityAdjustableAction { direction in
-                        player.send(state.seek(by: direction == .increment ? 5 : -5, from: position))
-                    }
-                Button(action: player.toggleTime) {
-                    Text(verbatim: label)
-                        .frame(width: width + 7, height: 24, alignment: .trailing)
-                        .offset(x: -0.5, y: 0.5)
-                        .contentShape(Rectangle())
+        let running = state.clockAdvances && state.duration > 0
+        let position = drag.map { Double($0) * state.duration } ?? state.position(at: now)
+        let elapsed = state.duration > 0 ? Playback.clock(position) : "–:––"
+        let label = state.endLabel(position: position, showTotal: player.showTotal)
+        HStack(spacing: 8) {
+            Text(verbatim: elapsed)
+                .frame(width: width, alignment: .leading)
+                .offset(y: 0.5)
+                .accessibilityHidden(true)
+            track(state: state, position: position)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Playback position")
+                .accessibilityValue(state.duration > 0 ? "\(elapsed) of \(Playback.clock(state.duration))" : "Unavailable")
+                .accessibilityAdjustableAction { direction in
+                    player.send(state.seek(by: direction == .increment ? 5 : -5, from: position))
                 }
-                .buttonStyle(.plain)
-                .disabled(state.duration <= 0)
-                .accessibilityLabel(player.showTotal ? "Total time" : "Remaining time")
-                .accessibilityValue(label)
-                .help(player.showTotal ? "Show remaining time" : "Show total time")
+            Button(action: player.toggleTime) {
+                Text(verbatim: label)
+                    .frame(width: width + 7, height: 24, alignment: .trailing)
+                    .offset(x: -0.5, y: 0.5)
+                    .contentShape(Rectangle())
             }
-            .font(.system(size: 10, weight: .semibold).monospacedDigit())
-            .lineLimit(1)
-            .minimumScaleFactor(0.85)
-            .foregroundStyle(.white.opacity(0.55))
+            .buttonStyle(.plain)
+            .disabled(state.duration <= 0)
+            .accessibilityLabel(player.showTotal ? "Total time" : "Remaining time")
+            .accessibilityValue(label)
+            .help(player.showTotal ? "Show remaining time" : "Show total time")
+        }
+        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+        .foregroundStyle(.white.opacity(0.55))
+        // Sleep between ticks so a moving scrubber doesn't keep the display link active.
+        .task(id: running) {
+            while running && !Task.isCancelled {
+                now = Date().timeIntervalSince1970
+                try? await Task.sleep(for: .milliseconds(100))
+            }
         }
     }
 
