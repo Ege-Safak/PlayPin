@@ -9,8 +9,8 @@
     <key>CFBundleDisplayName</key><string>PlayPin</string>
     <key>CFBundleIconFile</key><string>PlayPin</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.2</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>NSHumanReadableCopyright</key><string>© 2026 Ege Şafak</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSAppleEventsUsageDescription</key><string>When another player is active, PlayPin needs permission to send playback commands directly to this app.</string>
