@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Screenshots/cards.png" width="301" height="360" alt="PlayPin in Cards mode with separate playback controls for Spotify and Brave">
+  <img src="Screenshots/cards.png" width="301" height="353" alt="PlayPin in Cards mode with separate playback controls for Brave and Spotify">
 </p>
 
 <p align="center">
