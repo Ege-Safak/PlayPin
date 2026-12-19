@@ -174,6 +174,24 @@ final class Players {
         }
     }
 
+    func handleShortcut(_ event: NSEvent, menu: NSMenu? = nil, dismiss: (() -> Void)? = nil) -> Bool {
+        guard event.modifierFlags.intersection([.control, .option, .command]).isEmpty else { return false }
+        switch event.keyCode {
+        case 53: // Escape is native in NSMenu.
+            guard let dismiss else { return false }
+            dismiss()
+        case 49: // Space
+            if !event.isARepeat { active?.togglePlayback() }
+        case 123, 124: // Left, right
+            // Let AppKit navigate into and out of the Player Style submenu.
+            guard menu?.highlightedItem?.submenu == nil, let player = active,
+                  let seek = player.state.seek(by: event.keyCode == 124 ? 5 : -5) else { return false }
+            player.send(seek)
+        default: return false
+        }
+        return true
+    }
+
     // Only menu bar and Minimal controls follow the system player.
     func sendToSystem(_ command: MediaCommand, onFailure: (() -> Void)? = nil) {
         send(command, for: Playback(), onFailure: onFailure)

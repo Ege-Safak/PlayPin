@@ -74,6 +74,10 @@ enum PlaybackTests {
     }
 
     static func checkCommands() {
+        let idle = Playback().toggleButton
+        precondition(idle.symbol == "play.fill" && idle.label == "Play" && idle.command == .send(.toggle))
+        precondition(Playback(title: "Paused").toggleButton.symbol == "play.fill")
+        precondition(Playback(title: "Playing", playing: true).toggleButton.symbol == "pause.fill")
         precondition(Playback.clock(64.9) == "1:04")
         precondition(Playback.clock(3_601) == "1:00:01")
         precondition(Playback.clock(-1) == "0:00")

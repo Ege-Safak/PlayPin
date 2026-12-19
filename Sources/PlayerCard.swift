@@ -66,7 +66,7 @@ struct PlayerCard: View {
             .position(x: Self.size.width / 2, y: 126.5)
         }
         .frame(width: Self.size.width, height: Self.size.height)
-        .background(.black.opacity(0.10))
+        .background(.black.opacity(0.13))
         .overlay(alignment: .top) {
             if showSettings == nil {
                 Rectangle().fill(.white.opacity(0.13)).frame(height: 1).padding(.horizontal, 12)
@@ -112,7 +112,7 @@ struct PlayerCard: View {
         .onTapGesture(perform: openPlayer)
         // Scale the cover and its hit area together, keeping the badge and text fixed.
         .scaleEffect(paused ? 45.0 / 55.0 : 1)
-        .opacity(paused ? 0.85 : 1)
+        .opacity(paused ? 0.90 : 1)
         .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: paused)
         .overlay(alignment: .bottomTrailing) {
             if multiple, let icon = player.source?.icon {

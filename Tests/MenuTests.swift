@@ -98,7 +98,11 @@ final class MenuTests {
                 guard expected == (compact ? .compact : .expanded),
                       abs(window.frame.width - popup.size.width) <= 1,
                       abs(window.frame.height - popup.size.height) <= 1 else { return false }
+                let rect = anchor.convertToScreen(button.convert(button.bounds, to: nil))
+                let gap = rect.minY - window.frame.maxY
+                precondition(abs(gap - 1) <= 0.5, "Minimal menu gap is \(gap) points")
             } else if expected != .settings { return false }
+            precondition(button.isHighlighted, "Status button lost its highlight during menu tracking")
             check(popup)
             if dismiss { popup.cancelTrackingWithoutAnimation() }
             return true
@@ -144,7 +148,10 @@ final class MenuTests {
         precondition(buttons[1].title == "Play" && buttons[1].imagePosition == .imageOnly)
         paused.primary = false
         remote.receive?([paused])
-        precondition(buttons[1].title == "Play or Pause" && players.active == nil)
+        precondition(buttons[1].title == "Play" && players.active == nil)
+        remote.receive?([])
+        precondition(buttons[1].title == "Play" && buttons[1].isEnabled)
+        precondition(!buttons[0].isEnabled && !buttons[2].isEnabled)
         var other = Playback(target: "3:other:", primary: true, title: "Other")
         remote.receive?([paused, other])
         precondition(players.active === players.cards[1] && buttons[1].title == players.cards[1].state.toggleButton.label)
@@ -255,10 +262,59 @@ final class MenuTests {
         print("Space, repeated five-second seeks and Escape passed in compact and expanded Minimal.")
     }
 
-    func mouse(_ type: NSEvent.EventType, in window: NSWindow, at point: NSPoint,
-                      flags: NSEvent.ModifierFlags = []) -> NSEvent {
+    func checkMinimalDismissal() async {
+        let commandCount = remote.commands.count
+        let menuFirst = settings.menuFirst
+        defer { defaults.set(menuFirst, forKey: "menuFirst") }
+        for right in [true, false] {
+            defaults.set(!right, forKey: "menuFirst")
+            let starts = remote.streamStarts
+            var dismissed = false
+            if right {
+                inspectMenu(.compact, dismiss: false) { [self] popup in
+                    // A held click can end after the popup starts tracking.
+                    let release = mouse(.rightMouseUp, in: nil, at: anchor.convertPoint(toScreen: center))
+                    app.postEvent(release, atStart: false)
+                    duringTracking { [self] in
+                        precondition(menu.openMenu === popup && button.isHighlighted)
+                        press(compactChevron(in: popup), releaseInside: true)
+                        return true
+                    }
+                }
+            }
+            inspectMenu(right ? .expanded : .compact, dismiss: !right) { [self] popup in
+                if right {
+                    // NSMenu sees the system press before the status item receives its own copy.
+                    let point = NSPoint(x: anchor.frame.minX + 1, y: anchor.frame.midY)
+                    let down = mouse(.rightMouseDown, in: nil, at: point)
+                    app.postEvent(down, atStart: false)
+                    duringTracking { [self] in
+                        precondition(menu.openMenu === popup, "System press dismissed the menu before forwarding")
+                        statusClick(right: true)
+                        return true
+                    }
+                } else {
+                    // A click queued before tracking ends can arrive after dismissal.
+                    statusClick()
+                }
+                duringTracking { [self] in
+                    precondition(remote.streamStarts == starts + 1, "Dismissal click reopened Minimal")
+                    dismissed = !menu.players.isConnected
+                    return dismissed
+                }
+            }
+            statusClick(right: right)
+            await waitUntil { dismissed }
+            precondition(!button.isHighlighted && menu.openMenu == nil)
+            precondition(remote.commands.count == commandCount)
+        }
+        print("Repeat and forwarded clicks dismissed Minimal with both click settings.")
+    }
+
+    func mouse(_ type: NSEvent.EventType, in window: NSWindow?, at point: NSPoint,
+               flags: NSEvent.ModifierFlags = []) -> NSEvent {
         NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags,
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0,
             context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
     }
 
@@ -321,6 +377,7 @@ final class MenuTests {
         statusClick(right: true)
         statusClick(flags: .control)
         await waitUntil { remote.commands.count >= 3 }
+        precondition(!button.isHighlighted, "Playback shortcuts should leave the closed status item inactive")
         precondition(remote.commands == [.send(.toggle), .send(.toggle), .send(.toggle)])
         precondition(remote.targets == [nil, nil, nil] && remote.receive == nil)
         remote.commands.removeAll()
@@ -363,9 +420,9 @@ final class MenuTests {
         let point = anchor.convertPoint(toScreen: center)
         let click = press(point)
         precondition(click.window == nil)
-        precondition(!menu.handleMiddleClick(press(NSPoint(x: point.x + 40, y: point.y))))
-        precondition(!menu.handleMiddleClick(press(point, button: CGMouseButton(rawValue: 3)!)))
-        precondition(menu.handleMiddleClick(click) && menu.handleMiddleClick(click))
+        precondition(!menu.status.handleMiddleClick(press(NSPoint(x: point.x + 40, y: point.y))))
+        precondition(!menu.status.handleMiddleClick(press(point, button: CGMouseButton(rawValue: 3)!)))
+        precondition(menu.status.handleMiddleClick(click) && menu.status.handleMiddleClick(click))
         precondition(remote.commands == [.send(.toggle)] && remote.targets == [nil])
         precondition(!menu.players.isConnected)
         remote.commands.removeAll()
@@ -377,16 +434,17 @@ final class MenuTests {
         let rect = anchor.convertToScreen(button.convert(button.bounds, to: nil))
         print("Menu button \(rect), card \(panel.frame), display \(String(describing: panel.screen?.frame)), key \(panel.isKeyWindow)")
         checkPanelCorners(panel)
+        precondition(button.isHighlighted)
         precondition(abs(rect.minY - panel.frame.maxY) <= 2)
         let cover = menu.players.active!.cover!
         let obsolete = remote.receive!
         let icon = NSPoint(x: rect.midX, y: rect.midY)
-        // Simulate the down delivered by SystemUIServer followed by the
-        // local status-button click. Only the latter may toggle the panel.
-        menu.outsideClick(at: icon)
-        precondition(panel.isVisible)
+        // macOS forwards a press in the status item's padding to the button's center.
+        menu.outsideClick(at: NSPoint(x: anchor.frame.minX + 1, y: icon.y))
+        precondition(panel.isVisible, "Status item padding was treated as an outside click")
         statusClick()
         await waitUntil { !panel.isVisible }
+        precondition(!button.isHighlighted)
         precondition(!menu.players.isConnected && remote.streamStarts == 1)
         precondition(!shadow.isVisible && shadow.parent == nil)
         precondition(menu.players.active?.cover === cover && menu.players.active?.state.playing == true)
@@ -394,6 +452,7 @@ final class MenuTests {
         statusClick()
         await waitUntil { remote.streamStarts == 2 }
         precondition(!panel.isVisible && remote.streamStarts == 2)
+        precondition(!button.isHighlighted, "Waiting for metadata should not highlight the status item")
         obsolete([])
         precondition(menu.players.active === minimalPlayer)
         var metadata = one
@@ -422,11 +481,13 @@ final class MenuTests {
         remote.receive?([metadata])
         try? await Task.sleep(for: .milliseconds(200))
         precondition(menu.players.active?.cover == nil && !panel.isVisible)
+        precondition(!button.isHighlighted, "Waiting for artwork should not highlight the status item")
         metadata.artwork = one.artwork
         metadata.artworkPending = false
         remote.receive?([metadata])
         await waitUntil { panel.isVisible }
         precondition(panel.isVisible && menu.players.active?.cover != nil && menu.players.active?.state.playing == false)
+        precondition(button.isHighlighted)
         statusClick()
         await waitUntil { !panel.isVisible }
         statusClick()
@@ -435,7 +496,7 @@ final class MenuTests {
         statusClick()
         remote.autoPublish = true
         try? await Task.sleep(for: .milliseconds(200))
-        precondition(!panel.isVisible, "A second press must cancel even a pending open")
+        precondition(!panel.isVisible && !button.isHighlighted, "A second press must cancel even a pending open")
         statusClick()
         await waitUntil { panel.isVisible }
         precondition(panel.isVisible && menu.players.active?.state.playing == true)
@@ -625,7 +686,9 @@ final class MenuTests {
         precondition(!panel.isVisible)
         statusClick(flags: .control)
         await waitUntil { panel.isVisible }
-        precondition(panel.isVisible)
+        statusClick() // Playback shortcut while Cards is open.
+        await waitUntil { remote.commands.count == count + 3 }
+        precondition(remote.commands.last == .send(.toggle) && panel.isVisible && button.isHighlighted)
         let starts = remote.streamStarts
         inspectMenu(.settings) { [self] gear in
             precondition(gear.item(withTitle: "Show Menu on Click")?.state == .off)
@@ -645,6 +708,7 @@ final class MenuTests {
         precondition(!shadow.isVisible && shadow.parent == nil)
         precondition(!settings.menuFirst)
         await checkMinimalKeyboard()
+        await checkMinimalDismissal()
         // A quit action can run before the Minimal popup returns. Exercise
         // teardown here so a late adapter message cannot revive a session.
         remote.sessions = [one]
