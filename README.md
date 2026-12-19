@@ -22,7 +22,7 @@ Click the time on the right to switch between remaining and total time.
 
 ## Installation
 
-PlayPin requires macOS 14 or later. The prebuilt app for Apple silicon is signed with a Developer ID and notarized by Apple.
+PlayPin requires macOS 14 or later. The prebuilt app is signed and notarized.
 
 To build from source, install Xcode with Swift 6 and run `./build.sh` from the project folder.
 
@@ -32,7 +32,7 @@ PlayPin has no Dock icon. Choose **Open at Login** if you want it to start with 
 
 ## Playback and permissions
 
-PlayPin uses Apple’s private MediaRemote framework, built into macOS, to read and control playback.
+PlayPin uses Apple’s private MediaRemote framework to read and control playback.
 
 When another player is active, macOS may ask for **Automation** permission so PlayPin can control the selected player directly.
 
