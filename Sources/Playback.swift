@@ -89,7 +89,6 @@ struct Playback: Sendable {
         let useExplicit = commands?.contains(Transport.toggle.rawValue) == false &&
             commands?.contains(explicit.rawValue) == true
         let command: MediaCommand? = canControl ? .send(useExplicit ? explicit : .toggle) : nil
-        guard hasPlayer else { return ("playpause.fill", "Play or Pause", command) }
         return playing ? ("pause.fill", "Pause", command) : ("play.fill", "Play", command)
     }
 

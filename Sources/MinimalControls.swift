@@ -49,12 +49,16 @@ final class MinimalControls: NSView {
         menu.insertItem(header, at: 0)
         menu.insertItem(notice, at: 1)
 
+        // With only the header visible, the rest of the height is menu padding.
+        // AppKit positions the content. Leave one point above the outer edge, as in Cards.
+        let offset = (menu.size.height - bounds.height) / 2 + 1
+
         // Center each presentation at its natural width. Confining the menu
         // to the header's width also clips the Player Style submenu.
         func present() {
             let rtl = view.userInterfaceLayoutDirection == .rightToLeft
             let point = NSPoint(x: view.bounds.midX + (rtl ? 1 : -1) * menu.size.width / 2,
-                                y: view.isFlipped ? view.bounds.maxY + 4 : view.bounds.minY - 4)
+                                y: view.isFlipped ? view.bounds.maxY + offset : view.bounds.minY - offset)
             menu.popUp(positioning: nil, at: point, in: view)
         }
 
