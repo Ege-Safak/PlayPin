@@ -10,7 +10,7 @@
 
 PlayPin keeps playback controls in your Mac’s menu bar, even when the music stops.
 
-I built PlayPin because macOS 27.3 replaced the Now Playing menu bar item with a Live Activity that disappears five seconds after I pause playback.
+macOS 27.3 replaced the Now Playing menu bar item with a Live Activity that disappears five seconds after playback is paused. I built PlayPin as a lightweight alternative.
 
 **Click** the play circle to open the controls, **right-click** to play or pause. Turn off **Show Menu on Click** to swap those actions.
 
@@ -29,6 +29,10 @@ To build from source, install Xcode with Swift 6 and run `./build.sh` from the p
 Move `PlayPin.app` to **Applications** and open it.
 
 PlayPin has no Dock icon. Choose **Open at Login** if you want it to start with your Mac.
+
+## Resource use
+
+PlayPin 0.3 is a **1.3 MB download**. On a M4 Mac (macOS 27.3), it averaged **under 0.1% of one CPU core** with the menu closed. Memory use settled at **28 MB** after cards were opened and closed 100 times.
 
 ## Playback and permissions
 
