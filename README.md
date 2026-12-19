@@ -36,4 +36,8 @@ When another player is active, macOS may ask for **Automation** permission so Pl
 
 Run `./test.sh` to test PlayPin. After building, run `./test.sh --menu --live --routing` for the full test suite.
 
+## License
+
+PlayPin is licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`).
+
 PlayPin uses a modified version of [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter), licensed under the [BSD 3-Clause license](Bridge/LICENSE).
