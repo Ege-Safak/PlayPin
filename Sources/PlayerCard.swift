@@ -1,0 +1,231 @@
+import SwiftUI
+
+struct CardStack: View {
+    let players: Players
+    let showSettings: () -> Void
+    let openPlayer: (Player) -> Void
+
+    var body: some View {
+        let cards = players.cards
+        VStack(spacing: 0) {
+            ForEach(cards) { player in
+                PlayerCard(player: player, multiple: cards.count > 1,
+                           showSettings: player === cards.first ? showSettings : nil) { openPlayer(player) }
+            }
+        }
+    }
+}
+
+struct PlayerCard: View {
+    static let size = CGSize(width: 286, height: 158)
+    private static let contentWidth = size.width - 32
+    static let cornerRadius: CGFloat = 24
+    static let settingsFrame = CGRect(x: size.width - 32, y: 3, width: 24, height: 24)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let player: Player
+    let multiple: Bool
+    let showSettings: (() -> Void)?
+    let openPlayer: () -> Void
+
+    private var title: String {
+        if player.unavailable { return "Playback Unavailable" }
+        if !player.state.title.isEmpty { return player.state.title }
+        if !player.state.hasPlayer { return "Not Playing" }
+        return player.source?.localizedName ?? (player.state.playing ? "Now Playing" : "Not Playing")
+    }
+
+    private var artist: String {
+        if !player.state.artist.isEmpty { return player.state.artist }
+        return player.state.title.isEmpty ? "" : player.source?.localizedName ?? ""
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            details
+                .frame(width: Self.contentWidth, height: 55)
+                .position(x: Self.size.width / 2, y: 43.5)
+
+            if let showSettings {
+                let frame = Self.settingsFrame
+                Button("PlayPin Settings", systemImage: "gearshape", action: showSettings)
+                    .buttonStyle(CardButtonStyle(size: 10, hitSize: frame.size))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .help("PlayPin Settings")
+                    .position(x: frame.midX, y: frame.midY)
+            }
+
+            Scrubber(player: player)
+                .frame(width: Self.contentWidth, height: 24)
+                .position(x: Self.size.width / 2, y: 89.5)
+
+            HStack(spacing: 26) {
+                transport(player.state.skipButton(forward: false))
+                transport(player.state.toggleButton, size: 32.5)
+                transport(player.state.skipButton(forward: true))
+            }
+            .position(x: Self.size.width / 2, y: 126.5)
+        }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(.black.opacity(0.10))
+        .overlay(alignment: .top) {
+            if showSettings == nil {
+                Rectangle().fill(.white.opacity(0.13)).frame(height: 1).padding(.horizontal, 12)
+            }
+        }
+        .foregroundStyle(.white.opacity(0.85))
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var details: some View {
+        HStack(spacing: 10) {
+            artwork
+            VStack(alignment: .leading, spacing: 0) {
+                Text(verbatim: title).bold()
+                if !artist.isEmpty {
+                    Text(verbatim: artist)
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+            }
+            .font(.system(size: 13))
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var artwork: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let paused = player.artworkPaused
+        return ZStack {
+            Color.white.opacity(0.10)
+            if let cover = player.cover {
+                Image(nsImage: cover).resizable().interpolation(.high).scaledToFill()
+            } else {
+                Image(systemName: "music.note")
+                    .font(.system(size: 26, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.52))
+            }
+        }
+        .frame(width: 55, height: 55)
+        .clipShape(shape)
+        .contentShape(shape)
+        .onTapGesture(perform: openPlayer)
+        // Scale the cover and its hit area together, keeping the badge and text fixed.
+        .scaleEffect(paused ? 45.0 / 55.0 : 1)
+        .opacity(paused ? 0.85 : 1)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: paused)
+        .overlay(alignment: .bottomTrailing) {
+            if multiple, let icon = player.source?.icon {
+                Image(nsImage: icon).resizable().frame(width: 18, height: 18)
+                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 5))
+                    .shadow(color: .black.opacity(0.3), radius: 1, y: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Show \(player.source?.localizedName ?? "player")")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { openPlayer() }
+        .accessibilityHidden(player.source == nil)
+    }
+
+    private func transport(_ control: Playback.Control, size: CGFloat = 20.5) -> some View {
+        Button(control.label, systemImage: control.symbol) { player.send(control.command) }
+            .buttonStyle(CardButtonStyle(size: size))
+            .disabled(player.unavailable || control.command == nil)
+    }
+}
+
+private struct CardButtonStyle: ButtonStyle {
+    let size: CGFloat
+    var hitSize = CGSize(width: 48, height: 44)
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .labelStyle(.iconOnly)
+            .font(.system(size: size, weight: .medium))
+            .frame(width: hitSize.width, height: hitSize.height)
+            .contentShape(Rectangle())
+            .background(.white.opacity(hovering && enabled ? 0.09 : 0), in: Circle())
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.13), value: hovering)
+            .scaleEffect(configuration.isPressed ? 0.87 : 1)
+            .opacity(!enabled ? 0.35 : configuration.isPressed ? 0.68 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+private struct Scrubber: View {
+    let player: Player
+    @GestureState private var drag: CGFloat?
+    @State private var hovering = false
+
+    var body: some View {
+        let state = player.state
+        let width: CGFloat = state.duration >= 36_000 ? 42 : state.duration >= 3_600 ? 36 : state.duration >= 600 ? 29 : 23
+        TimelineView(.animation(minimumInterval: 1.0 / 10, paused: !state.clockAdvances || state.duration == 0)) { frame in
+            let position = drag.map { Double($0) * state.duration } ?? state.position(at: frame.date.timeIntervalSince1970)
+            let elapsed = state.duration > 0 ? Playback.clock(position) : "–:––"
+            let label = state.endLabel(position: position, showTotal: player.showTotal)
+            HStack(spacing: 8) {
+                Text(verbatim: elapsed)
+                    .frame(width: width, alignment: .leading)
+                    .offset(y: 0.5)
+                    .accessibilityHidden(true)
+                track(state: state, position: position)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Playback position")
+                    .accessibilityValue(state.duration > 0 ? "\(elapsed) of \(Playback.clock(state.duration))" : "Unavailable")
+                    .accessibilityAdjustableAction { direction in
+                        player.send(state.seek(by: direction == .increment ? 5 : -5, from: position))
+                    }
+                Button(action: player.toggleTime) {
+                    Text(verbatim: label)
+                        .frame(width: width + 7, height: 24, alignment: .trailing)
+                        .offset(x: -0.5, y: 0.5)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(state.duration <= 0)
+                .accessibilityLabel(player.showTotal ? "Total time" : "Remaining time")
+                .accessibilityValue(label)
+                .help(player.showTotal ? "Show remaining time" : "Show total time")
+            }
+            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .foregroundStyle(.white.opacity(0.55))
+        }
+    }
+
+    private func track(state: Playback, position: TimeInterval) -> some View {
+        GeometryReader { geometry in
+            let width = max(1, geometry.size.width)
+            let fraction = state.duration > 0 ? position / state.duration : 0
+            let progress: (DragGesture.Value) -> CGFloat = { min(1, max(0, $0.location.x / width)) }
+            let active = state.canSeek && (hovering || drag != nil)
+            ZStack(alignment: .leading) {
+                Color.white.opacity(0.11)
+                Color.white.opacity(active ? 0.70 : 0.48)
+                    .frame(width: width * fraction)
+            }
+            .frame(height: active ? 12 : 10)
+            .clipShape(Capsule())
+            .animation(.easeOut(duration: 0.12), value: active)
+            .frame(height: geometry.size.height)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($drag) { event, value, transaction in
+                        transaction.disablesAnimations = true
+                        value = progress(event)
+                    }
+                    .onEnded { player.send(.seek(progress($0) * state.duration)) }
+            )
+            .allowsHitTesting(state.canSeek)
+        }
+    }
+}
