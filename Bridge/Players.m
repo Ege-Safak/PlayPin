@@ -167,7 +167,7 @@ void adapter_players(void) {
             else if (++timeouts == 3) fail("MediaRemote timed out");
             publish(items);
             // Background artwork can finish loading without a notification.
-            // Check once more before the panel opens instead of waiting a second.
+            // Check once more without waiting a second for the next poll.
             if (initial && items.count) {
                 initial = NO;
                 for (NSDictionary *item in items) {

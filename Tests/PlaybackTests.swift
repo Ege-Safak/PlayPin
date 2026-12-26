@@ -41,7 +41,7 @@ enum PlaybackTests {
         precondition(snapshot.artwork == Data([1,2,3]) && snapshot.target == nil)
         precondition(snapshot.skipButton(forward: true).command == .send(.forward15))
         precondition(snapshot.skipButton(forward: false).command == .send(.previous))
-        precondition(snapshot.toggleButton.command == .send(.pause) && snapshot.canSeek)
+        precondition(snapshot.toggleAction == .pause && snapshot.canSeek)
         precondition(snapshot.endLabel(position: 64, showTotal: false) == "−1:22")
         precondition(snapshot.endLabel(position: 64, showTotal: true) == "2:26")
         let changes = Data("""
@@ -52,9 +52,9 @@ enum PlaybackTests {
         """.utf8)
         let values = stream.read(changes, at: 102).flatMap { $0 }
         precondition(values.count == 3)
-        precondition(values[0].position(at: 120) == 66 && values[0].toggleButton.command == .send(.play))
+        precondition(values[0].position(at: 120) == 66 && values[0].toggleAction == .play)
         precondition(values[0].artwork == nil && values[0].artist == "B")
-        precondition(values[1].toggleButton.command == .send(.toggle))
+        precondition(values[1].toggleAction == .toggle)
         precondition(values[1].skipButton(forward: true).command == .send(.forward15))
         precondition(values[1].skipButton(forward: false).command == .send(.back15))
         precondition(!values[1].canSeek && values[1].artist == "" && values[1].duration == 0)
@@ -125,9 +125,9 @@ enum PlaybackTests {
         for target in ["", "a"] {
             var stream = PlaybackStream()
             func sample(at time: TimeInterval, elapsed: Double? = 0, epoch: Double = 100,
-                        rate: Double = 1, loading: Bool = false) -> Playback {
+                        rate: Double = 1, loading: Bool = false, duration: Double = 60) -> Playback {
                 var item: [String: Any] = ["target": target, "primary": true, "title": "Video",
-                    "playing": true, "duration": 60, "timestamp": epoch, "rate": rate, "isLoading": loading]
+                    "playing": true, "duration": duration, "timestamp": epoch, "rate": rate, "isLoading": loading]
                 item["elapsed"] = elapsed
                 var data = try! JSONSerialization.data(withJSONObject: [item])
                 data.append(10)
@@ -137,7 +137,8 @@ enum PlaybackTests {
             precondition(waiting.toggleButton.label == "Pause" && !waiting.clockAdvances)
             precondition(waiting.position(at: 114) == 0)
             precondition(waiting.endLabel(position: waiting.position(at: 114), showTotal: false) == "−1:00")
-            precondition(sample(at: 115, rate: 1.5).position(at: 117) == 3)
+            precondition(sample(at: 115, rate: 1.5, duration: 60.01).position(at: 117) == 3,
+                         "A duration correction must not count buffered time as playback")
             precondition(sample(at: 118, rate: 1.5).position(at: 119) == 6)
             precondition(sample(at: 121, rate: 0).position(at: 125) == 9)
             precondition(sample(at: 132, rate: 1.5).position(at: 134) == 12)

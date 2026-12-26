@@ -7,7 +7,7 @@ final class MenuTests {
     let suite = "PlayPin.MenuTests." + UUID().uuidString
     lazy var defaults = UserDefaults(suiteName: suite)!
     lazy var settings = Settings(defaults: defaults)
-    lazy var menu = MenuBar(settings: settings, players: Players(remote: remote))
+    lazy var menu = MenuBar(settings: settings, remote: remote)
     lazy var button = menu.status.button!
     lazy var anchor = button.window!
     lazy var center = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
@@ -38,6 +38,7 @@ final class MenuTests {
             await checkShortcutsAndOpening()
             await checkReopening()
             await checkArtwork()
+            await checkScrubbing()
             await checkTransport()
             await checkMultiplePlayers()
             await checkSettingsAndQuit()
@@ -56,6 +57,12 @@ final class MenuTests {
         }
     }
 
+    func checkMenuGap(_ window: NSWindow) {
+        let barEdge = min(anchor.frame.minY, anchor.screen!.visibleFrame.maxY)
+        let gap = barEdge - window.frame.maxY
+        precondition(abs(gap - 1) <= 0.5, "Menu gap is \(gap) points")
+    }
+
     func checkPanelCorners(_ panel: NSWindow) {
         // The native shadow draws a hard rim. The separate soft shadow must
         // follow the card stack without extending the clickable region.
@@ -64,6 +71,20 @@ final class MenuTests {
         precondition(!panel.hasShadow && !shadow.hasShadow && !panel.isOpaque && !shadow.isOpaque)
         precondition(shadow.isVisible && shadow.ignoresMouseEvents && shadow.frame.contains(panel.frame))
         precondition(shadow.frame.midX == panel.frame.midX && shadow.frame.midY == panel.frame.midY)
+        guard let view = shadow.contentView,
+              let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { fatalError("Missing shadow view") }
+        view.cacheDisplay(in: view.bounds, to: image)
+        let scale = CGFloat(image.pixelsWide) / view.bounds.width
+        let inset = Int((panel.frame.minX - shadow.frame.minX) * scale)
+        let center = image.pixelsWide / 2
+        precondition(image.colorAt(x: center, y: inset - 1)?.alphaComponent == 0, "Shadow above card")
+        for x in [inset - 1, image.pixelsWide - inset] {
+            let top = image.colorAt(x: x, y: inset)!.alphaComponent
+            let corner = image.colorAt(x: x, y: inset + Int(10 * scale))!.alphaComponent
+            let side = image.colorAt(x: x, y: image.pixelsHigh / 2)!.alphaComponent
+            precondition(top < corner && corner < side, "Shadow should fade toward the top")
+        }
+        precondition(image.colorAt(x: center, y: image.pixelsHigh - inset)!.alphaComponent > 0)
         guard let backdrop = panel.contentView as? NSVisualEffectView,
               let mask = backdrop.maskImage, let data = mask.tiffRepresentation,
               let pixels = NSBitmapImageRep(data: data) else { fatalError("Missing window mask") }
@@ -98,11 +119,9 @@ final class MenuTests {
                 guard expected == (compact ? .compact : .expanded),
                       abs(window.frame.width - popup.size.width) <= 1,
                       abs(window.frame.height - popup.size.height) <= 1 else { return false }
-                let rect = anchor.convertToScreen(button.convert(button.bounds, to: nil))
-                let gap = rect.minY - window.frame.maxY
-                precondition(abs(gap - 1) <= 0.5, "Minimal menu gap is \(gap) points")
+                checkMenuGap(window)
             } else if expected != .settings { return false }
-            precondition(button.isHighlighted, "Status button lost its highlight during menu tracking")
+            precondition(menu.status.isHighlighted, "Status button lost its highlight during menu tracking")
             check(popup)
             if dismiss { popup.cancelTrackingWithoutAnimation() }
             return true
@@ -141,7 +160,7 @@ final class MenuTests {
         }
         precondition(remote.commands == [.send(.previous), .send(.toggle), .send(.next)])
         precondition(remote.targets == [nil, nil, nil])
-        precondition(buttons[1].title == "Pause")
+        precondition(buttons[1].title == "Play")
         var paused = remote.sessions[0]
         paused.playing = false
         remote.receive?([paused])
@@ -162,6 +181,17 @@ final class MenuTests {
         precondition(buttons.map(\.title) == ["Back 15 seconds", "Pause", "Forward 15 seconds"])
         for button in buttons { press(button, releaseInside: true) }
         precondition(remote.commands.suffix(3) == [.send(.back15), .send(.pause), .send(.forward15)])
+        other.commands = [0, 1, 2]
+        other.playing = false
+        remote.receive?([other, paused])
+        other.playing = true
+        remote.receive?([other, paused])
+        press(buttons[1], releaseInside: true)
+        precondition(buttons[1].title == "Play")
+        press(buttons[1], releaseInside: true)
+        precondition(buttons[1].title == "Pause")
+        precondition(remote.commands.suffix(2) == [.send(.pause), .send(.play)])
+        precondition(remote.targets.suffix(2).allSatisfy { $0 == nil })
         other.prohibitsSkip = true
         remote.receive?([other, paused])
         precondition(!buttons[0].isEnabled && !buttons[2].isEnabled)
@@ -183,6 +213,7 @@ final class MenuTests {
         precondition(visible.map(\.title) == settings.makeMenu().items.filter { !$0.isSeparatorItem }.map(\.title))
         let styles = menu.item(withTitle: "Player Style")!.submenu!
         precondition(styles.item(withTitle: "Minimal")?.state == .on)
+        precondition(menu.item(withTitle: "Drag to Scrub") == nil)
         precondition(menu.item(withTitle: "Show Menu on Click")?.state == .on)
         precondition(menu.item(withTitle: "Quit PlayPin")?.target === NSApp)
 
@@ -256,6 +287,7 @@ final class MenuTests {
             statusClick(right: true)
             await waitUntil { remote.streamStarts > starts && !menu.players.isConnected }
             precondition(menu.openMenu == nil && settings.style == .minimal)
+            precondition(!menu.status.isHighlighted, "Escape left the status item highlighted")
             precondition(remote.commands.dropFirst(before) == [.send(.toggle), .seek(26), .seek(31), .seek(36)])
             precondition(remote.targets.dropFirst(before) == [one.target, two.target, two.target, two.target])
         }
@@ -276,7 +308,7 @@ final class MenuTests {
                     let release = mouse(.rightMouseUp, in: nil, at: anchor.convertPoint(toScreen: center))
                     app.postEvent(release, atStart: false)
                     duringTracking { [self] in
-                        precondition(menu.openMenu === popup && button.isHighlighted)
+                        precondition(menu.openMenu === popup && menu.status.isHighlighted)
                         press(compactChevron(in: popup), releaseInside: true)
                         return true
                     }
@@ -305,17 +337,17 @@ final class MenuTests {
             }
             statusClick(right: right)
             await waitUntil { dismissed }
-            precondition(!button.isHighlighted && menu.openMenu == nil)
+            precondition(!menu.status.isHighlighted && menu.openMenu == nil)
             precondition(remote.commands.count == commandCount)
         }
         print("Repeat and forwarded clicks dismissed Minimal with both click settings.")
     }
 
     func mouse(_ type: NSEvent.EventType, in window: NSWindow?, at point: NSPoint,
-               flags: NSEvent.ModifierFlags = []) -> NSEvent {
+               flags: NSEvent.ModifierFlags = [], clickCount: Int = 1) -> NSEvent {
         NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0,
-            context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            context: nil, eventNumber: 1, clickCount: clickCount, pressure: 1)!
     }
 
     // performClick skips the NSMenu tracking path. Exercise a drag outside
@@ -338,7 +370,7 @@ final class MenuTests {
                 context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
             panel.sendEvent(event)
         }
-        precondition(remote.commands.dropFirst(before) == [.send(.toggle), .seek(94), .seek(99)])
+        precondition(remote.commands.dropFirst(before) == [.send(.pause), .seek(94), .seek(99)])
         precondition(remote.targets.dropFirst(before).allSatisfy { $0 == target })
     }
 
@@ -361,13 +393,13 @@ final class MenuTests {
         }
     }
 
-    func click(x: CGFloat, y: CGFloat, dragTo: CGFloat? = nil) {
+    func click(x: CGFloat, y: CGFloat, dragTo: CGFloat? = nil, clickCount: Int = 1) {
         var events: [(NSEvent.EventType, CGFloat)] = [(.leftMouseDown, x)]
         if let dragTo { events.append((.leftMouseDragged, dragTo)) }
         events.append((.leftMouseUp, dragTo ?? x))
         for (type, x) in events {
             let point = NSPoint(x: x, y: panel.frame.height - y)
-            app.postEvent(mouse(type, in: panel, at: point), atStart: false)
+            app.postEvent(mouse(type, in: panel, at: point, clickCount: clickCount), atStart: false)
         }
     }
 
@@ -377,7 +409,7 @@ final class MenuTests {
         statusClick(right: true)
         statusClick(flags: .control)
         await waitUntil { remote.commands.count >= 3 }
-        precondition(!button.isHighlighted, "Playback shortcuts should leave the closed status item inactive")
+        precondition(!menu.status.isHighlighted, "Playback shortcuts should leave the closed status item inactive")
         precondition(remote.commands == [.send(.toggle), .send(.toggle), .send(.toggle)])
         precondition(remote.targets == [nil, nil, nil] && remote.receive == nil)
         remote.commands.removeAll()
@@ -393,6 +425,7 @@ final class MenuTests {
                 checkExpanded(expanded)
                 let full = expanded.items[0].view!.window!.frame
                 precondition(full.width > compact.width && full.height > compact.height)
+                precondition(full.maxY == compact.maxY, "Expansion moved the top of the menu")
                 if let screen = anchor.screen, screen.frame.insetBy(dx: full.width / 2 + 12, dy: 0)
                     .contains(NSPoint(x: compact.midX, y: compact.midY)) {
                     precondition(abs(full.midX - compact.midX) <= 1, "Expansion moved the playback controls")
@@ -434,17 +467,17 @@ final class MenuTests {
         let rect = anchor.convertToScreen(button.convert(button.bounds, to: nil))
         print("Menu button \(rect), card \(panel.frame), display \(String(describing: panel.screen?.frame)), key \(panel.isKeyWindow)")
         checkPanelCorners(panel)
-        precondition(button.isHighlighted)
-        precondition(abs(rect.minY - panel.frame.maxY) <= 2)
+        precondition(menu.status.isHighlighted)
+        checkMenuGap(panel)
         let cover = menu.players.active!.cover!
         let obsolete = remote.receive!
         let icon = NSPoint(x: rect.midX, y: rect.midY)
         // macOS forwards a press in the status item's padding to the button's center.
-        menu.outsideClick(at: NSPoint(x: anchor.frame.minX + 1, y: icon.y))
-        precondition(panel.isVisible, "Status item padding was treated as an outside click")
+        menu.outsideClick(mouse(.leftMouseDown, in: nil, at: NSPoint(x: anchor.frame.minX + 1, y: icon.y)))
+        precondition(panel.isVisible && menu.status.isHighlighted, "Status item padding was treated as an outside click")
         statusClick()
         await waitUntil { !panel.isVisible }
-        precondition(!button.isHighlighted)
+        precondition(!menu.status.isHighlighted)
         precondition(!menu.players.isConnected && remote.streamStarts == 1)
         precondition(!shadow.isVisible && shadow.parent == nil)
         precondition(menu.players.active?.cover === cover && menu.players.active?.state.playing == true)
@@ -452,7 +485,7 @@ final class MenuTests {
         statusClick()
         await waitUntil { remote.streamStarts == 2 }
         precondition(!panel.isVisible && remote.streamStarts == 2)
-        precondition(!button.isHighlighted, "Waiting for metadata should not highlight the status item")
+        precondition(!menu.status.isHighlighted, "Waiting for metadata should not highlight the status item")
         obsolete([])
         precondition(menu.players.active === minimalPlayer)
         var metadata = one
@@ -471,32 +504,32 @@ final class MenuTests {
         precondition(menu.players.active?.cover === cover, "Seeking must not flash the placeholder")
         metadata = one
         metadata.artwork = nil
-        metadata.artworkPending = true
-        menu.outsideClick(at: NSPoint(x: rect.minX - 60, y: rect.midY))
-        precondition(!panel.isVisible)
+        menu.outsideClick(mouse(.leftMouseDown, in: nil, at: NSPoint(x: rect.minX - 60, y: rect.midY)))
+        precondition(!panel.isVisible && !menu.status.isHighlighted)
         statusClick()
         await waitUntil { menu.players.isConnected }
         metadata.title = "Different track"
         metadata.playing = false
-        remote.receive?([metadata])
-        try? await Task.sleep(for: .milliseconds(200))
-        precondition(menu.players.active?.cover == nil && !panel.isVisible)
-        precondition(!button.isHighlighted, "Waiting for artwork should not highlight the status item")
-        metadata.artwork = one.artwork
-        metadata.artworkPending = false
-        remote.receive?([metadata])
+        metadata.duration = 0
+        let start = ContinuousClock.now
+        remote.receive?([metadata, two])
         await waitUntil { panel.isVisible }
+        precondition(start.duration(to: .now) < .milliseconds(125), "Cards waited for missing artwork")
+        precondition(menu.players.active?.cover == nil && menu.status.isHighlighted)
+        precondition(panel.frame.height == PlayerCard.size.height * 2)
+        metadata.artwork = one.artwork
+        remote.receive?([metadata])
         precondition(panel.isVisible && menu.players.active?.cover != nil && menu.players.active?.state.playing == false)
-        precondition(button.isHighlighted)
+        precondition(menu.status.isHighlighted)
         statusClick()
         await waitUntil { !panel.isVisible }
         statusClick()
         await waitUntil { menu.players.isConnected }
-        menu.outsideClick(at: icon)
+        menu.outsideClick(mouse(.leftMouseDown, in: nil, at: icon))
         statusClick()
         remote.autoPublish = true
         try? await Task.sleep(for: .milliseconds(200))
-        precondition(!panel.isVisible && !button.isHighlighted, "A second press must cancel even a pending open")
+        precondition(!panel.isVisible && !menu.status.isHighlighted, "A second press must cancel even a pending open")
         statusClick()
         await waitUntil { panel.isVisible }
         precondition(panel.isVisible && menu.players.active?.state.playing == true)
@@ -553,9 +586,10 @@ final class MenuTests {
     }
 
     func checkTransport() async {
+        let initial = remote.commands.count
         for (index, x) in [68.0, 143.0, 218.0].enumerated() {
             click(x: x, y: 126.5)
-            await waitUntil { remote.commands.count > index }
+            await waitUntil { remote.commands.count > initial + index }
             if index == 1 {
                 let card = menu.players.active!
                 precondition(card.artworkPaused && card.state.playing, "Cover waited for playback confirmation")
@@ -563,17 +597,84 @@ final class MenuTests {
             }
         }
         click(x: 139.5, y: 89.5)
-        await waitUntil { remote.commands.count >= 4 }
+        await waitUntil { remote.commands.count >= initial + 4 }
         let expected: [MediaCommand] = [.send(.previous), .send(.toggle), .send(.next)]
-        precondition(Array(remote.commands.prefix(3)) == expected)
+        precondition(Array(remote.commands.dropFirst(initial).prefix(3)) == expected)
         guard case .seek(let time) = remote.commands.last, abs(time - 73) <= 1 else {
             fatalError("Scrubber click missed")
         }
         click(x: 70, y: 89.5, dragTo: 185.75)
-        await waitUntil { remote.commands.count >= 5 }
+        await waitUntil { remote.commands.count >= initial + 5 }
         guard case .seek(let target) = remote.commands.last, abs(target - 109.5) <= 1 else {
             fatalError("Scrubber drag missed")
         }
+        var playing = one
+        playing.commands = [0, 1, 2, 4, 5, 24]
+        remote.receive?([playing])
+        let before = remote.commands.count
+        click(x: 143, y: 126.5)
+        click(x: 143, y: 126.5, clickCount: 2)
+        await waitUntil { remote.commands.count >= before + 2 }
+        precondition(remote.commands.dropFirst(before) == [.send(.pause), .send(.play)])
+        precondition(remote.targets.dropFirst(before).allSatisfy { $0 == one.target })
+    }
+
+    func checkScrubbing() async {
+        let title = "Drag to Scrub"
+        func toggle(_ enabled: Bool) async {
+            inspectMenu(.settings) { menu in
+                precondition(menu.item(withTitle: title)?.state == (enabled ? .off : .on))
+                menu.performActionForItem(at: menu.indexOfItem(withTitle: title))
+            }
+            click(x: 266, y: 15)
+            await waitUntil { settings.scrubFromCurrent == enabled && menu.openMenu == nil }
+            let reopened = Settings(defaults: UserDefaults(suiteName: suite)!)
+            precondition(reopened.makeMenu().item(withTitle: title)?.state == (enabled ? .on : .off))
+        }
+
+        precondition(settings.scrubFromCurrent)
+        var paused = one
+        paused.playing = false
+        remote.receive?([paused])
+        let before = remote.commands.count
+        click(x: 215, y: 89.5)
+        // A playback update mid-drag must not move the starting point.
+        func scrub(_ type: NSEvent.EventType, x: CGFloat) {
+            let point = NSPoint(x: x, y: panel.frame.height - 89.5)
+            app.postEvent(mouse(type, in: panel, at: point), atStart: false)
+        }
+        scrub(.leftMouseDown, x: 60)
+        scrub(.leftMouseDragged, x: 85)
+        try? await Task.sleep(for: .milliseconds(80))
+        paused.elapsed = 70
+        remote.receive?([paused])
+        try? await Task.sleep(for: .milliseconds(80))
+        precondition(remote.commands.count == before, "A click or drag preview sent a seek")
+        // One quarter of the bar moves 36.5 seconds regardless of the press location.
+        scrub(.leftMouseDragged, x: 106.25)
+        scrub(.leftMouseUp, x: 106.25)
+        click(x: 220, y: 89.5, dragTo: 173.75)
+        click(x: 215, y: 89.5, dragTo: 55)
+        click(x: 55, y: 89.5, dragTo: 265)
+        await waitUntil { remote.commands.count >= before + 4 }
+        let seeks = remote.commands.dropFirst(before)
+        precondition(seeks == [.seek(100.5), .seek(64), .seek(0), .seek(146)], "Unexpected seeks \(seeks)")
+
+        scrub(.leftMouseDown, x: 60)
+        scrub(.leftMouseDragged, x: 85)
+        try? await Task.sleep(for: .milliseconds(80))
+        paused.title = "New track"
+        remote.receive?([paused])
+        try? await Task.sleep(for: .milliseconds(80))
+        scrub(.leftMouseUp, x: 106.25)
+        await toggle(false)
+        precondition(remote.commands.count == before + 4, "A drag sought into the next track")
+        click(x: 139.5, y: 89.5)
+        await waitUntil { remote.commands.last == .seek(73) }
+        await toggle(true)
+        await toggle(false)
+        remote.receive?([one])
+        print("Cards-only scrubbing, click suppression, drag limits and jump mode passed.")
     }
 
     func checkMultiplePlayers() async {
@@ -589,6 +690,7 @@ final class MenuTests {
         let countBeforeTime = remote.commands.count
         click(x: 254, y: 247.5)
         await waitUntil { menu.players.cards.last?.showTotal == true }
+        precondition(settings.totalTimeApps == ["test.audio"])
         precondition(menu.players.cards.map(\.showTotal) == [false, true] && remote.commands.count == countBeforeTime)
         remote.receive?([two, one])
         precondition(menu.players.cards.map(\.state.title) == ["One", "Two"])
@@ -604,6 +706,7 @@ final class MenuTests {
                      "Second card seek got \(String(describing: remote.commands.last)) for \(String(describing: remote.targets.last))")
         click(x: 254, y: 247.5)
         await waitUntil { !menu.players.cards[1].showTotal }
+        precondition(settings.totalTimeApps.isEmpty)
         var web = Playback(target: "3:browser:", primary: true, selectable: true, title: "Web media", appID: "browser",
                            pid: 3, duration: 198, commands: [0, 1, 2, 24])
         var inactive = one
@@ -615,7 +718,7 @@ final class MenuTests {
         click(x: 143, y: 284.5)
         click(x: 139.5, y: 247.5)
         await waitUntil { remote.commands.count >= beforeWeb + 3 }
-        precondition(remote.commands.suffix(3) == [.seek(15), .send(.toggle), .seek(99)])
+        precondition(remote.commands.suffix(3) == [.seek(15), .send(.play), .seek(99)])
         precondition(remote.targets.suffix(3).allSatisfy { $0 == web.target })
         // Keyboard shortcuts always address the active card, here the second.
         checkKeyboard(target: web.target)
@@ -629,7 +732,7 @@ final class MenuTests {
         click(x: 139.5, y: 247.5)
         middle(panel, point: NSPoint(x: 90, y: 85))
         await waitUntil { remote.commands.count >= beforeInactive + 4 }
-        precondition(remote.commands.suffix(4) == [.seek(84), .send(.toggle), .seek(99), .send(.toggle)])
+        precondition(remote.commands.suffix(4) == [.seek(84), .send(.play), .seek(99), .send(.pause)])
         precondition(remote.targets.suffix(4).allSatisfy { $0 == web.target })
         web.selectable = false
         remote.receive?([one, web])
@@ -646,6 +749,7 @@ final class MenuTests {
         overflow.append(two)
         remote.receive?(overflow)
         precondition(panel.frame.height < host.frame.height && menu.players.cards.count == overflow.count)
+        checkMenuGap(panel)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: host.frame.height - panel.frame.height))
         let beforeScroll = remote.commands.count
         middle(panel, point: NSPoint(x: 90, y: 85))
@@ -656,15 +760,22 @@ final class MenuTests {
 
     func checkSettingsAndQuit() async {
         remote.sessions = []
+        // Dismissal still owns the highlight if the stream has already stopped.
+        menu.players.disconnect()
         panel.cancelOperation(nil)
         precondition(!panel.isVisible && panel.contentView == nil && menu.status.isVisible)
+        precondition(!menu.status.isHighlighted)
+        let start = ContinuousClock.now
         button.sendAction(button.action, to: button.target)
         await waitUntil { panel.isVisible }
+        precondition(start.duration(to: .now) < .milliseconds(125), "Idle Cards waited for artwork")
         precondition(panel.isVisible && panel.contentView != nil && menu.status.isVisible)
         let count = remote.commands.count
         click(x: 218, y: 126.5)
         try? await Task.sleep(for: .milliseconds(80))
         precondition(remote.commands.count == count, "Next should be disabled with no session")
+        let originalFrame = anchor.frame
+        let originalIcon = button.image
         inspectMenu(.settings) { menu in
             let styles = menu.item(withTitle: "Player Style")!.submenu!
             precondition(styles.item(withTitle: "Cards")?.state == .on)
@@ -679,16 +790,23 @@ final class MenuTests {
         statusClick(right: true)
         await waitUntil { !panel.isVisible }
         precondition(!panel.isVisible && panel.contentView == nil && menu.status.isVisible)
+        // Model AppKit starting a highlight just as the click switches to playback.
+        menu.status.update(menuFirst: false, controlsVisible: true)
         statusClick()
+        await waitUntil { remote.commands.count == count + 1 }
+        precondition(!menu.status.isHighlighted, "Playback left a highlight without an open menu")
         middle(anchor, point: center)
         await waitUntil { remote.commands.count >= count + 2 }
         precondition(remote.commands.dropFirst(count) == [.send(.toggle), .send(.toggle)])
         precondition(!panel.isVisible)
         statusClick(flags: .control)
         await waitUntil { panel.isVisible }
+        precondition(menu.status.button === button && button.image === originalIcon)
+        precondition(button.window === anchor && anchor.frame == originalFrame,
+                     "Swapping the menu click moved or resized the status item")
         statusClick() // Playback shortcut while Cards is open.
         await waitUntil { remote.commands.count == count + 3 }
-        precondition(remote.commands.last == .send(.toggle) && panel.isVisible && button.isHighlighted)
+        precondition(remote.commands.last == .send(.toggle) && panel.isVisible && menu.status.isHighlighted)
         let starts = remote.streamStarts
         inspectMenu(.settings) { [self] gear in
             precondition(gear.item(withTitle: "Show Menu on Click")?.state == .off)
@@ -722,6 +840,7 @@ final class MenuTests {
         }
         statusClick(right: true)
         await waitUntil { app.delegate == nil && menu.openMenu == nil }
+        precondition(!menu.status.isHighlighted)
         precondition(remote.streamStops == remote.streamStarts, "An adapter was left running")
     }
 }

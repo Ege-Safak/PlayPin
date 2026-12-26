@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="Screenshots/cards.png" width="301" height="353" alt="PlayPin in Cards mode with separate playback controls for Brave and Spotify">
+  <img src="Resources/PlayPin.png" width="128" height="128" alt="PlayPin app icon">
+</p>
+
+<p align="center">
+  <img src="Screenshots/cards.png" width="367" height="385" alt="PlayPin in Cards mode with separate playback controls for Spotify and Brave">
 </p>
 
 <p align="center">
@@ -18,11 +22,13 @@ macOS 27.3 replaced the Now Playing menu bar item with a Live Activity that disa
 
 While the controls are open, press **Space** to play or pause, **←** or **→** to seek five seconds back or forward. **Middle-click** a card to play or pause that source.
 
-Click the time on the right to switch between remaining and total time.
+In **Cards** mode, drag anywhere on the seekbar to scrub from the current playback time. A click alone does nothing. To jump to the clicked time instead, turn off **Drag to Scrub** in the gear menu. PlayPin remembers your choice.
+
+Click the time on the right to switch between remaining and total time. PlayPin remembers this choice for each app across launches. New apps start with remaining time.
 
 ## Installation
 
-PlayPin requires macOS 14 or later. The prebuilt app is signed and notarized.
+PlayPin requires macOS 14 or later. [Download the latest release](https://github.com/Ege-Safak/PlayPin/releases/latest) for Apple silicon Macs. The prebuilt app is signed and notarized.
 
 To build from source, install Xcode with Swift 6 and run `./build.sh` from the project folder.
 
@@ -32,7 +38,9 @@ PlayPin has no Dock icon. Choose **Open at Login** if you want it to start with 
 
 ## Resource use
 
-PlayPin 0.3 is a **1.3 MB download**. On a M4 Mac (macOS 27.3), it averaged **under 0.1% of one CPU core** with the menu closed. Memory use settled at **28 MB** after cards were opened and closed 100 times.
+PlayPin 0.4 is a **1.1 MB download**.
+
+On an M4 Mac running macOS 27.3.1, PlayPin 0.4 averaged **under 0.01% of one CPU core** with the menu closed. Memory use was **13 MB** after launch and settled at **23 MB** after 100 cycles of opening and closing Cards with one paused player.
 
 ## Playback and permissions
 

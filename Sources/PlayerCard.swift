@@ -11,17 +11,21 @@ struct CardStack: View {
             ForEach(cards) { player in
                 PlayerCard(player: player, multiple: cards.count > 1,
                            showSettings: player === cards.first ? showSettings : nil) { openPlayer(player) }
+                    .id(player.state.pid) // The legacy system card can switch apps.
             }
         }
+        .defaultAppStorage(players.settings.defaults)
     }
 }
 
 struct PlayerCard: View {
     static let size = CGSize(width: 286, height: 158)
     private static let contentWidth = size.width - 32
+    fileprivate static let secondaryText = Color.white.opacity(0.59)
     static let cornerRadius: CGFloat = 24
     static let settingsFrame = CGRect(x: size.width - 32, y: 3, width: 24, height: 24)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lastCover: NSImage?
     let player: Player
     let multiple: Bool
     let showSettings: (() -> Void)?
@@ -55,18 +59,20 @@ struct PlayerCard: View {
             }
 
             Scrubber(player: player)
+                .id(player.trackRevision) // Cancel a drag when the source switches tracks.
                 .frame(width: Self.contentWidth, height: 24)
                 .position(x: Self.size.width / 2, y: 89.5)
 
             HStack(spacing: 26) {
                 transport(player.state.skipButton(forward: false))
-                transport(player.state.toggleButton, size: 32.5)
+                transport(player.controls.toggleButton, size: 32.5)
                 transport(player.state.skipButton(forward: true))
             }
             .position(x: Self.size.width / 2, y: 126.5)
         }
         .frame(width: Self.size.width, height: Self.size.height)
-        .background(.black.opacity(0.13))
+        // Mute bright backdrops while keeping the dark HUD near its original shade.
+        .background(Color(white: 0.06).opacity(0.45))
         .overlay(alignment: .top) {
             if showSettings == nil {
                 Rectangle().fill(.white.opacity(0.13)).frame(height: 1).padding(.horizontal, 12)
@@ -83,7 +89,7 @@ struct PlayerCard: View {
                 Text(verbatim: title).bold()
                 if !artist.isEmpty {
                     Text(verbatim: artist)
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(Self.secondaryText)
                 }
             }
             .font(.system(size: 13))
@@ -96,9 +102,10 @@ struct PlayerCard: View {
     private var artwork: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         let paused = player.artworkPaused
+        let cover = player.cover
         return ZStack {
             Color.white.opacity(0.10)
-            if let cover = player.cover {
+            if let cover = cover ?? lastCover {
                 Image(nsImage: cover).resizable().interpolation(.high).scaledToFill()
             } else {
                 Image(systemName: "music.note")
@@ -106,13 +113,20 @@ struct PlayerCard: View {
                     .foregroundStyle(.white.opacity(0.52))
             }
         }
+        // Metadata can lead the image by one MediaRemote poll. A new cover cancels the wait.
+        .task(id: cover) {
+            if cover == nil, lastCover != nil {
+                do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+            }
+            lastCover = cover
+        }
         .frame(width: 55, height: 55)
         .clipShape(shape)
         .contentShape(shape)
         .onTapGesture(perform: openPlayer)
         // Scale the cover and its hit area together, keeping the badge and text fixed.
         .scaleEffect(paused ? 45.0 / 55.0 : 1)
-        .opacity(paused ? 0.90 : 1)
+        .opacity(paused ? 0.60 : (player.state.hasPlayer ? 0.92 : 1))
         .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: paused)
         .overlay(alignment: .bottomTrailing) {
             if multiple, let icon = player.source?.icon {
@@ -159,7 +173,9 @@ private struct CardButtonStyle: ButtonStyle {
 
 private struct Scrubber: View {
     let player: Player
-    @GestureState private var drag: CGFloat?
+    @AppStorage(Settings.scrubKey) private var scrubFromCurrent = true
+    @GestureState private var drag: TimeInterval?
+    @State private var scrubStart: TimeInterval = 0
     @State private var now = Date().timeIntervalSince1970
     @State private var hovering = false
 
@@ -167,7 +183,7 @@ private struct Scrubber: View {
         let state = player.state
         let width: CGFloat = state.duration >= 36_000 ? 42 : state.duration >= 3_600 ? 36 : state.duration >= 600 ? 29 : 23
         let running = state.clockAdvances && state.duration > 0
-        let position = drag.map { Double($0) * state.duration } ?? state.position(at: now)
+        let position = drag ?? state.position(at: now)
         let elapsed = state.duration > 0 ? Playback.clock(position) : "–:––"
         let label = state.endLabel(position: position, showTotal: player.showTotal)
         HStack(spacing: 8) {
@@ -197,7 +213,7 @@ private struct Scrubber: View {
         .font(.system(size: 10, weight: .semibold).monospacedDigit())
         .lineLimit(1)
         .minimumScaleFactor(0.85)
-        .foregroundStyle(.white.opacity(0.55))
+        .foregroundStyle(PlayerCard.secondaryText)
         // Sleep between ticks so a moving scrubber doesn't keep the display link active.
         .task(id: running) {
             while running && !Task.isCancelled {
@@ -211,7 +227,12 @@ private struct Scrubber: View {
         GeometryReader { geometry in
             let width = max(1, geometry.size.width)
             let fraction = state.duration > 0 ? position / state.duration : 0
-            let progress: (DragGesture.Value) -> CGFloat = { min(1, max(0, $0.location.x / width)) }
+            let target: (DragGesture.Value) -> TimeInterval = { event in
+                let time = scrubFromCurrent
+                    ? scrubStart + event.translation.width / width * state.duration
+                    : event.location.x / width * state.duration
+                return min(state.duration, max(0, time))
+            }
             let active = state.canSeek && (hovering || drag != nil)
             ZStack(alignment: .leading) {
                 Color.white.opacity(0.11)
@@ -228,9 +249,16 @@ private struct Scrubber: View {
                 DragGesture(minimumDistance: 0)
                     .updating($drag) { event, value, transaction in
                         transaction.disablesAnimations = true
-                        value = progress(event)
+                        // Keep the press time through mouse-up, even if GestureState resets first.
+                        if value == nil && scrubFromCurrent {
+                            scrubStart = player.state.position(at: now)
+                        }
+                        value = target(event)
                     }
-                    .onEnded { player.send(.seek(progress($0) * state.duration)) }
+                    .onEnded { event in
+                        guard !scrubFromCurrent || event.translation.width != 0 else { return }
+                        player.send(.seek(target(event)))
+                    }
             )
             .allowsHitTesting(state.canSeek)
         }

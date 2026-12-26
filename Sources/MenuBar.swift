@@ -1,5 +1,28 @@
 import AppKit
 
+extension NSWindow {
+    // The status button can be shorter than the menu bar.
+    func menuBarAnchor(on screen: NSScreen) -> NSPoint {
+        NSPoint(x: frame.midX, y: min(frame.minY, screen.visibleFrame.maxY))
+    }
+
+    func configureMenuWindow() {
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        level = .popUpMenu
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        animationBehavior = .none
+    }
+
+    static func menuOverlay() -> NSWindow {
+        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
+        window.configureMenuWindow()
+        window.ignoresMouseEvents = true
+        return window
+    }
+}
+
 // NSMenu consumes events in its tracking loop, before sendEvent or local monitors.
 final class PlayPinApplication: NSApplication {
     override func nextEvent(matching mask: NSEvent.EventTypeMask, until date: Date?,
@@ -13,27 +36,28 @@ final class PlayPinApplication: NSApplication {
 }
 
 @MainActor
-final class MenuBar: NSObject, NSApplicationDelegate {
-    private static let metadataWait = 0.15
-    private static let artworkWait = 0.4
-
+final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let status = PlaybackStatusItem()
     let players: Players
-    private let settings: Settings
+    private var settings: Settings { players.settings }
     private var dismissedAt: TimeInterval = 0
     private var opening: Timer?
     private var outsideMonitor: Any?
     private var panel: CardsPanel?
     private(set) var openMenu: NSMenu?
     private var minimalControls: MinimalControls? { openMenu?.items.first?.view as? MinimalControls }
+    private var controlsVisible: Bool {
+        panel?.isVisible == true || minimalControls?.window?.isVisible == true
+    }
 
-    init(settings: Settings = Settings(), players: Players = Players()) {
-        self.settings = settings
-        self.players = players
+    init(settings: Settings = Settings(), remote: any PlaybackRemote = MediaRemote()) {
+        self.players = Players(remote: remote, settings: settings)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        status.install(menuFirst: settings.menuFirst) { [weak self] in self?.handleStatusPress($0) }
+        status.install(menuFirst: settings.menuFirst,
+                       onPress: { [weak self] in self?.handleStatusPress($0) },
+                       onDismiss: { [weak self] in self?.dismiss() })
         guard status.button != nil else { return }
         players.onChange = { [weak self] in self?.playbackChanged() }
         players.onCommandFailure = Self.showCommandFailure
@@ -71,12 +95,9 @@ final class MenuBar: NSObject, NSApplicationDelegate {
             if players.isConnected { dismiss() } else { openControls() }
             return
         }
-        players.sendToSystem(.send(.toggle))
-        // Button actions can clear AppKit's highlight while Cards stays open.
-        guard !middle else { return }
-        DispatchQueue.main.async { [weak self] in
-            if self?.panel?.isVisible == true { self?.status.button?.highlight(true) }
-        }
+        // A native press can arrive after the click setting changed or the menu closed.
+        if status.isHighlighted && !controlsVisible { dismiss() }
+        players.send(.send(.toggle))
     }
 
     fileprivate func handleMenuEvent(_ event: NSEvent) -> Bool {
@@ -88,11 +109,11 @@ final class MenuBar: NSObject, NSApplicationDelegate {
     }
 
     private func openControls() {
-        scheduleControls(after: settings.style == .cards ? Self.artworkWait : Self.metadataWait)
+        // Present immediately when the system has already opened the status item.
+        scheduleControls(after: status.isTracking ? 0 : 0.15)
         players.connect()
         outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
-            [weak self] event in
-            self?.outsideClick(at: event.screenPoint)
+            [weak self] event in self?.outsideClick(event)
         }
     }
 
@@ -103,26 +124,15 @@ final class MenuBar: NSObject, NSApplicationDelegate {
     }
 
     private func playbackChanged() {
-        guard let opening else {
-            if let minimalControls { minimalControls.update() } else { panel?.layoutCards() }
-            return
-        }
-        // Open NSMenu outside the stream callback. Pending artwork gets the
-        // original deadline, other missing covers get a short grace period.
-        var delay: TimeInterval = 0
-        if settings.style == .cards {
-            for card in players.cards where card.cover == nil {
-                if card.state.artworkPending { return }
-                delay = Self.metadataWait
-            }
-        }
-        opening.fireDate = min(opening.fireDate, Date().addingTimeInterval(delay))
+        // Open outside the stream callback. Covers can arrive after the first snapshot.
+        if let opening { opening.fireDate = .now }
+        else if let minimalControls { minimalControls.update() }
+        else { panel?.layoutCards() }
     }
 
     @objc private func showControls() {
         opening = nil
         guard players.isConnected, let button = status.button else { dismiss(); return }
-        status.highlight(true)
         if settings.style == .minimal { showMenu(in: button); return }
 
         guard let window = button.window, let screen = window.screen else { dismiss(); return }
@@ -130,8 +140,12 @@ final class MenuBar: NSObject, NSApplicationDelegate {
             panel = CardsPanel(players: players, dismiss: { [weak self] in self?.dismiss() },
                                showSettings: { [weak self] in self?.showMenu(in: $0) })
         }
-        let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
-        panel?.show(below: rect, on: screen)
+        panel?.show(below: window.menuBarAnchor(on: screen), on: screen)
+        status.update(menuFirst: settings.menuFirst, controlsVisible: controlsVisible)
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        status.update(menuFirst: settings.menuFirst, controlsVisible: true)
     }
 
     private func showMenu(in view: NSView) {
@@ -139,6 +153,7 @@ final class MenuBar: NSObject, NSApplicationDelegate {
         let menu = settings.makeMenu()
         openMenu = menu
         if style == .minimal {
+            menu.delegate = self
             MinimalControls(players: players).show(menu, below: view)
         } else {
             let gear = PlayerCard.settingsFrame
@@ -148,22 +163,30 @@ final class MenuBar: NSObject, NSApplicationDelegate {
         openMenu = nil
 
         // Read the final preferences once AppKit has finished tracking the submenu.
-        status.updateLabel(menuFirst: settings.menuFirst)
-        guard players.isConnected else { return }
+        guard players.isConnected else { dismiss(); return }
         if style != settings.style {
             panel?.hide()
             scheduleControls(after: 0)
         } else if style == .minimal {
             dismiss()
+        } else {
+            status.update(menuFirst: settings.menuFirst, controlsVisible: controlsVisible)
         }
     }
 
-    func outsideClick(at point: NSPoint) {
-        // Let the status button handle its own presses.
-        if minimalControls == nil, !status.contains(point) { dismiss() }
+    func outsideClick(_ event: NSEvent) {
+        guard status.contains(event.screenPoint) else {
+            if minimalControls == nil { dismiss() }
+            return
+        }
+        // The first primary click starts system tracking. Further clicks aren't forwarded.
+        if status.isTracking, event.type == .leftMouseDown, !event.modifierFlags.contains(.control) {
+            handleStatusPress(event)
+        }
     }
 
     @objc private func dismiss() {
+        guard players.isConnected || status.isHighlighted || controlsVisible else { return }
         dismissedAt = ProcessInfo.processInfo.systemUptime
         opening?.invalidate()
         opening = nil
@@ -171,7 +194,7 @@ final class MenuBar: NSObject, NSApplicationDelegate {
         outsideMonitor = nil
         openMenu?.cancelTrackingWithoutAnimation()
         panel?.hide()
-        status.highlight(false)
         players.disconnect()
+        status.update(menuFirst: settings.menuFirst, controlsVisible: false)
     }
 }

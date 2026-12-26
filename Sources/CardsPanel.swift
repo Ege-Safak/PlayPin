@@ -5,14 +5,17 @@ import SwiftUI
 // outside the glass so the shadow cannot darken the material underneath.
 private final class CardShadow: NSView {
     static let padding: CGFloat = 32
+    private static let topFade = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(),
+                                            colors: [CGColor(gray: 0, alpha: 0), CGColor(gray: 0, alpha: 1)] as CFArray,
+                                            locations: nil)
 
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: Self.padding, dy: Self.padding)
         let card = CardsPanel.outline(in: rect)
-        // Stop at the menu bar, one point above the card.
-        let outside = NSBezierPath(rect: NSRect(x: 0, y: 0, width: bounds.width, height: rect.maxY + 1))
+        let outside = NSBezierPath(rect: NSRect(x: 0, y: 0, width: bounds.width, height: rect.maxY))
         outside.append(card)
         outside.windingRule = .evenOdd
+        NSGraphicsContext.saveGraphicsState()
         outside.addClip()
 
         let shadow = NSShadow()
@@ -22,6 +25,15 @@ private final class CardShadow: NSView {
         shadow.set()
         NSColor.black.setFill()
         card.fill()
+        NSGraphicsContext.restoreGraphicsState()
+
+        // Fade only the top corners so the shadow has no hard edge below the menu bar.
+        guard let context = NSGraphicsContext.current?.cgContext, let fade = Self.topFade else { return }
+        context.saveGState()
+        context.setBlendMode(.destinationIn)
+        context.drawLinearGradient(fade, start: CGPoint(x: 0, y: rect.maxY),
+                                   end: CGPoint(x: 0, y: rect.maxY - 12), options: [])
+        context.restoreGState()
     }
 }
 
@@ -37,7 +49,7 @@ final class CardsPanel: NSPanel {
     private let scroll = NSScrollView()
     private var maxHeight: CGFloat = 0
     // Keep the shadow outside the panel's hit area, including at the menu bar.
-    private let shadow = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
+    private let shadow = NSWindow.menuOverlay()
 
     init(players: Players, dismiss: @escaping () -> Void, showSettings: @escaping (NSView) -> Void) {
         self.players = players
@@ -50,15 +62,7 @@ final class CardsPanel: NSPanel {
         isReleasedWhenClosed = false
         isMovable = false
         appearance = NSAppearance(named: .darkAqua)
-        for window in [self, shadow] {
-            window.isOpaque = false
-            window.backgroundColor = .clear
-            window.hasShadow = false
-            window.level = .popUpMenu
-            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-            window.animationBehavior = .none
-        }
-        shadow.ignoresMouseEvents = true
+        configureMenuWindow()
         shadow.contentView = CardShadow()
 
         backdrop.material = .hudWindow
@@ -115,22 +119,18 @@ final class CardsPanel: NSPanel {
         super.sendEvent(event)
     }
 
-    func show(below rect: NSRect, on screen: NSScreen) {
+    func show(below anchor: NSPoint, on screen: NSScreen) {
         let size = PlayerCard.size
-        let x = min(max(rect.midX - size.width / 2, screen.frame.minX + 6),
+        let x = min(max(anchor.x - size.width / 2, screen.frame.minX + 6),
                     screen.frame.maxX - size.width - 6)
-        maxHeight = max(size.height, rect.minY - screen.visibleFrame.minY - 8)
-        setFrameTopLeftPoint(NSPoint(x: x.rounded(), y: rect.minY - 1))
+        maxHeight = max(size.height, anchor.y - screen.visibleFrame.minY - 8)
+        setFrameTopLeftPoint(NSPoint(x: x.rounded(), y: anchor.y - 1))
 
         let stack = CardStack(players: players, showSettings: { [weak self] in
             guard let self, let host = scroll.documentView else { return }
             showSettings(host)
             makeFirstResponder(nil)
-        }, openPlayer: { [weak self] player in
-            guard let app = player.source else { return }
-            self?.dismiss()
-            app.activate(options: [])
-        })
+        }, openPlayer: { [weak self] in self?.openPlayer($0) })
         let view = CardHost(rootView: stack)
         view.sizingOptions = []
         scroll.documentView = view
@@ -141,6 +141,22 @@ final class CardsPanel: NSPanel {
         addChildWindow(shadow, ordered: .below)
         // AppKit otherwise selects the first SwiftUI button (Settings).
         makeFirstResponder(nil)
+    }
+
+    private func openPlayer(_ player: Player) {
+        guard let app = player.source, !app.isTerminated else { return }
+        dismiss()
+        // Ask the player to reopen its window. Activation alone can leave only the menu bar visible.
+        guard let url = app.bundleURL else {
+            app.activate(options: [])
+            return
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.addsToRecentItems = false
+        configuration.allowsRunningApplicationSubstitution = false
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
+            if error != nil { app.activate(options: []) }
+        }
     }
 
     func hide() {

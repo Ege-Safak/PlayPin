@@ -7,7 +7,8 @@ enum PlayerStyle: String, CaseIterable {
 
 @MainActor
 final class Settings: NSObject {
-    private let defaults: UserDefaults
+    static let scrubKey = "scrubFromCurrentPosition"
+    let defaults: UserDefaults
     private let loginService = SMAppService.mainApp
 
     init(defaults: UserDefaults = .standard) {
@@ -23,6 +24,30 @@ final class Settings: NSObject {
 
     var menuFirst: Bool {
         defaults.object(forKey: "menuFirst") as? Bool ?? true
+    }
+
+    var scrubFromCurrent: Bool {
+        defaults.object(forKey: Self.scrubKey) as? Bool ?? true
+    }
+
+    // Targets include process IDs. Only bundle IDs survive a relaunch.
+    private var totalTimeTargets = Set<String>()
+    private(set) var totalTimeApps: Set<String> {
+        get { Set(defaults.stringArray(forKey: "totalTimeApps") ?? []) }
+        set { defaults.set(newValue.sorted(), forKey: "totalTimeApps") }
+    }
+
+    func showsTotal(for state: Playback) -> Bool {
+        if let id = state.appID, !id.isEmpty { return totalTimeApps.contains(id) }
+        return state.target.map(totalTimeTargets.contains) ?? false
+    }
+
+    func rememberTimeMode(_ total: Bool, for state: Playback) {
+        if let id = state.appID, !id.isEmpty {
+            if total { totalTimeApps.insert(id) } else { totalTimeApps.remove(id) }
+        } else if let target = state.target {
+            if total { totalTimeTargets.insert(target) } else { totalTimeTargets.remove(target) }
+        }
     }
 
     func opensControls(rightClick: Bool, modifiers: NSEvent.ModifierFlags) -> Bool {
@@ -42,6 +67,11 @@ final class Settings: NSObject {
             item.state = self.style == style ? .on : .off
         }
         menu.addItem(withTitle: styles.title, action: nil, keyEquivalent: "").submenu = styles
+        if style == .cards {
+            let scrub = menu.addItem(withTitle: "Drag to Scrub", action: #selector(toggleScrubbing), keyEquivalent: "")
+            scrub.target = self
+            scrub.state = scrubFromCurrent ? .on : .off
+        }
         let mode = menu.addItem(withTitle: "Show Menu on Click", action: #selector(swapClicks), keyEquivalent: "")
         mode.target = self
         mode.state = menuFirst ? .on : .off
@@ -61,6 +91,10 @@ final class Settings: NSObject {
     @objc private func selectStyle(_ sender: NSMenuItem) {
         guard let choice = sender.representedObject as? PlayerStyle, choice != style else { return }
         defaults.set(choice.rawValue, forKey: "playerStyle")
+    }
+
+    @objc private func toggleScrubbing() {
+        defaults.set(!scrubFromCurrent, forKey: Self.scrubKey)
     }
 
     @objc private func swapClicks() {

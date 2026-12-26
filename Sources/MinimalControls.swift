@@ -7,7 +7,6 @@ final class MinimalControls: NSView {
     private let notice = NSMenuItem.sectionHeader(title: "Start media in a player")
     private let disclosure = MinimalButton()
     private var expansionRequested = false
-    private var state: Playback { players.active?.state ?? Playback() }
 
     override var isFlipped: Bool { true }
 
@@ -38,6 +37,7 @@ final class MinimalControls: NSView {
     required init?(coder: NSCoder) { fatalError("Use init(players:)") }
 
     func show(_ menu: NSMenu, below view: NSView) {
+        guard let window = view.window, let screen = window.screen else { return }
         menu.insertItem(.separator(), at: 0)
         let settings = menu.items
         for item in settings {
@@ -49,17 +49,15 @@ final class MinimalControls: NSView {
         menu.insertItem(header, at: 0)
         menu.insertItem(notice, at: 1)
 
-        // With only the header visible, the rest of the height is menu padding.
-        // AppKit positions the content. Leave one point above the outer edge, as in Cards.
-        let offset = (menu.size.height - bounds.height) / 2 + 1
+        // AppKit positions the content inside the menu's top padding.
+        let anchor = window.menuBarAnchor(on: screen)
+        let padding = (menu.size.height - bounds.height) / 2
+        let y = anchor.y - 1 - padding
 
-        // Center each presentation at its natural width. Confining the menu
-        // to the header's width also clips the Player Style submenu.
         func present() {
-            let rtl = view.userInterfaceLayoutDirection == .rightToLeft
-            let point = NSPoint(x: view.bounds.midX + (rtl ? 1 : -1) * menu.size.width / 2,
-                                y: view.isFlipped ? view.bounds.maxY + offset : view.bounds.minY - offset)
-            menu.popUp(positioning: nil, at: point, in: view)
+            let rtl = NSApp.userInterfaceLayoutDirection == .rightToLeft
+            let x = anchor.x + (rtl ? 1 : -1) * menu.size.width / 2
+            menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: nil)
         }
 
         present()
@@ -82,13 +80,12 @@ final class MinimalControls: NSView {
     }
 
     @objc private func pressed(_ button: MinimalButton) {
-        guard let command = state.resolved(button.command) else { return }
         notice.isHidden = true
-        players.sendToSystem(command) { [weak self] in self?.notice.isHidden = false }
+        players.send(button.command) { [weak self] in self?.notice.isHidden = false }
     }
 
     func update() {
-        let state = self.state
+        let state = players.active?.controls ?? Playback()
         previous.configure(state.skipButton(forward: false))
         toggle.configure(state.toggleButton, size: 16)
         next.configure(state.skipButton(forward: true))

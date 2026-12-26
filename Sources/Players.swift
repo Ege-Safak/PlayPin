@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import SwiftUI
 
 @MainActor @Observable
 final class Player: Identifiable {
@@ -7,13 +8,21 @@ final class Player: Identifiable {
     private(set) var source: NSRunningApplication?
     private(set) var unavailable = false
     private(set) var showTotal = false
+    private(set) var trackRevision = 0
     @ObservationIgnored fileprivate weak var group: Players?
     @ObservationIgnored private var decodedCover: NSImage?
     private var preview: (playing: Bool, timeout: Task<Void, Never>)? {
         didSet { oldValue?.timeout.cancel() }
     }
 
-    var artworkPaused: Bool { state.hasPlayer && !(preview?.playing ?? state.playing) }
+    // Only the source drives the clock. Controls follow the last press immediately.
+    var controls: Playback {
+        var current = state
+        current.playing = preview?.playing ?? state.playing
+        return current
+    }
+
+    var artworkPaused: Bool { state.hasPlayer && !controls.playing }
 
     // Minimal never requests a cover. Decode only when Cards needs one.
     var cover: NSImage? {
@@ -24,17 +33,19 @@ final class Player: Identifiable {
 
     fileprivate func update(_ value: Playback, unavailable: Bool) {
         self.unavailable = unavailable
-        if !value.isSameProcess(as: state) || source?.isTerminated == true {
+        let sameProcess = value.isSameProcess(as: state)
+        if !sameProcess || source?.isTerminated == true {
             source = value.sourceApplication
         }
         // A legacy card can switch apps. Running cards keep independent time
         // displays and remember the last choice when their app reappears.
-        if state.timeKey != value.timeKey {
-            showTotal = value.timeKey.map { group?.totalTimeApps.contains($0) == true } ?? false
+        if !sameProcess || state.target != value.target {
+            showTotal = group?.settings.showsTotal(for: value) ?? false
         }
         // MediaRemote fetches artwork separately, even mid-track during
         // seeks and playback changes. Duration can be refined in the meantime.
         let sameTrack = value.isSameTrack(as: state)
+        if !sameTrack { trackRevision += 1 }
         var next = value
         if sameTrack, !value.title.isEmpty, value.artwork?.isEmpty != false {
             next.artwork = state.artwork
@@ -47,38 +58,43 @@ final class Player: Identifiable {
     func toggleTime() {
         guard state.duration > 0 else { return }
         showTotal.toggle()
-        guard let timeKey = state.timeKey, let group else { return }
-        if showTotal { group.totalTimeApps.insert(timeKey) } else { group.totalTimeApps.remove(timeKey) }
+        group?.settings.rememberTimeMode(showTotal, for: state)
     }
 
-    func togglePlayback() { send(state.toggleButton.command) }
+    func togglePlayback() { send(.send(.toggle)) }
 
     func send(_ command: MediaCommand?) {
-        guard let group, !unavailable, let command = state.resolved(command) else { return }
-        if case .seek(let position) = command {
-            state.elapsed = position
-            state.timestamp = Date().timeIntervalSince1970
-        }
-        group.send(command, for: state, onFailure: previewArtwork(for: command))
+        guard !unavailable else { return }
+        group?.send(command, to: self)
     }
 
-    // Start the cover animation on input. Only the source drives the clock.
-    private func previewArtwork(for command: MediaCommand) -> (() -> Void)? {
+    fileprivate func clearPreview() { preview = nil }
+
+    fileprivate func previewPlayback(for command: MediaCommand) -> (() -> Void)? {
         let playing: Bool
         switch command {
-        case .send(.toggle): playing = artworkPaused
+        case .seek(let position):
+            state.elapsed = position
+            state.timestamp = Date().timeIntervalSince1970
+            return nil
+        case .send(.toggle): playing = !controls.playing
         case .send(.play): playing = true
         case .send(.pause): playing = false
         default: return nil
         }
+        guard state.hasPlayer else { return nil }
         // Some background players only report changes on the next one-second poll.
         let timeout = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
             self?.preview = nil
+            self?.group?.onChange?()
         }
         preview = (playing, timeout)
+        group?.onChange?()
         return { [weak self] in
-            if self?.preview?.timeout == timeout { self?.preview = nil }
+            guard let self, preview?.timeout == timeout else { return }
+            preview = nil
+            group?.onChange?()
         }
     }
 }
@@ -99,7 +115,8 @@ final class Players {
     private var cancelStream: (() -> Void)?
     private var generation = 0
     private var refresh: Task<Void, Never>?
-    fileprivate var totalTimeApps = Set<String>()
+    private var hasSnapshot = false
+    let settings: Settings
     private(set) var cards: [Player] = []
     var onChange: (() -> Void)?
     var onCommandFailure: ((PlaybackFailure) -> Void)?
@@ -108,12 +125,14 @@ final class Players {
     // Never substitute a background player for the system client.
     var active: Player? { cards.first { !$0.state.background } }
 
-    init(remote: any PlaybackRemote = MediaRemote()) {
+    init(remote: any PlaybackRemote = MediaRemote(), settings: Settings = Settings()) {
         self.remote = remote
+        self.settings = settings
         update([])
     }
 
     func update(_ states: [Playback], unavailable: Bool = false) {
+        hasSnapshot = !unavailable
         let items = states.isEmpty ? [Playback()] : states
         var remaining = Dictionary(items.lazy.map { ($0.target, $0) }, uniquingKeysWith: { first, _ in first })
         // Keep survivors in their original order, then append new targets in stream order.
@@ -143,7 +162,8 @@ final class Players {
             cancelStream = try remote.stream { [weak self] value in
                 guard let self, generation == id else { return }
                 guard let value else { disconnected(); return }
-                update(value)
+                // Reopening can show cached cards before the stream catches up.
+                withTransaction(\.disablesAnimations, !hasSnapshot) { update(value) }
             }
         } catch {
             disconnected()
@@ -154,6 +174,8 @@ final class Players {
     // the next stream replaces it, including an explicit empty session list.
     func disconnect() {
         generation += 1
+        hasSnapshot = false
+        for card in cards { card.clearPreview() }
         refresh?.cancel()
         refresh = nil
         cancelStream?()
@@ -192,14 +214,18 @@ final class Players {
         return true
     }
 
-    // Only menu bar and Minimal controls follow the system player.
-    func sendToSystem(_ command: MediaCommand, onFailure: (() -> Void)? = nil) {
-        send(command, for: Playback(), onFailure: onFailure)
-    }
-
-    fileprivate func send(_ command: MediaCommand, for state: Playback, onFailure: (() -> Void)?) {
+    // Menu bar and Minimal buttons follow the system player. Cached cards can
+    // be visible before the first snapshot, but can't tell us which way to toggle.
+    func send(_ requested: MediaCommand?, to card: Player? = nil, onFailure: (() -> Void)? = nil) {
+        let destination = card?.state ?? Playback()
+        let player = hasSnapshot ? (card ?? active) : nil
+        guard var command = (player?.state ?? destination).resolved(requested) else { return }
+        if command == .send(.toggle), let player {
+            command = .send(player.controls.toggleAction)
+        }
+        let rollback = player?.previewPlayback(for: command)
         let id = generation
-        remote.send(command, for: state) { [weak self] failure in
+        remote.send(command, for: destination) { [weak self] failure in
             guard let self, generation == id else { return }
             guard let failure else {
                 // Allow time for a first-use permission dialog before refreshing
@@ -207,6 +233,7 @@ final class Players {
                 if case .seek = command, cancelStream != nil { reconnect(after: .milliseconds(850)) }
                 return
             }
+            rollback?()
             onFailure?()
             onCommandFailure?(failure)
             if cancelStream != nil { connect() }

@@ -11,7 +11,6 @@ private struct Source: Decodable {
     let title: String?
     let artist: String?
     let artwork: Data?
-    let artworkPending: Bool?
     let keepArtwork: Bool?
     let playing: Bool
     let isLoading: Bool?
@@ -29,7 +28,7 @@ private struct Source: Decodable {
             target: target.isEmpty ? nil : target, primary: primary, selectable: selectable ?? false,
             title: title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
             artist: artist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-            appID: appID, pid: pid, artwork: artwork, artworkPending: artworkPending ?? false,
+            appID: appID, pid: pid, artwork: artwork,
             playing: playing, isLoading: isLoading ?? false,
             duration: duration > 0 && duration < 1_000_000_000 ? duration : 0,
             elapsed: elapsed ?? 0, timestamp: elapsed == nil ? 0 : (epoch > 0 ? epoch : now),
@@ -70,8 +69,8 @@ struct PlaybackStream {
             state.appControl = AppControl.discover(for: state, previous: prior?.state)
             // Integrate the old rate only up to the transition. A repeated
             // source sample must never count a pause or buffering twice.
-            if let prior, source.elapsed != nil, state.isSameTrack(as: prior.state),
-               state.duration == prior.state.duration, source.timestamp == prior.timestamp {
+            if let prior, source.elapsed != nil, source.timestamp == prior.timestamp,
+               state.isSameTrack(as: prior.state) {
                 if source.elapsed == prior.elapsed {
                     state.elapsed = prior.state.position(at: now)
                 }

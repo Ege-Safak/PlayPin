@@ -25,7 +25,6 @@ struct Playback: Sendable {
     var appID: String?
     var pid: Int32?
     var artwork: Data?
-    var artworkPending = false
     var playing = false
     var isLoading = false
     var duration: TimeInterval = 0
@@ -36,7 +35,6 @@ struct Playback: Sendable {
     var prohibitsSkip = false
     var appControl: AppControl?
 
-    var timeKey: String? { appID ?? target }
     var hasPlayer: Bool { pid != nil || appID != nil || !title.isEmpty }
     var background: Bool { target != nil && !primary }
     var needsAppControl: Bool { background && !selectable }
@@ -76,7 +74,9 @@ struct Playback: Sendable {
     }
 
     func isSameTrack(as other: Playback) -> Bool {
-        target == other.target && isSameProcess(as: other) && title == other.title && artist == other.artist
+        // Allow missing durations and small corrections as metadata settles.
+        target == other.target && isSameProcess(as: other) && title == other.title && artist == other.artist &&
+            (duration <= 0 || other.duration <= 0 || abs(duration - other.duration) <= 1)
     }
 
     // Both presentations use the same labels, glyphs and supported actions.
@@ -84,12 +84,18 @@ struct Playback: Sendable {
     typealias Control = (symbol: String, label: String, command: MediaCommand?)
 
     var toggleButton: Control {
-        // Prefer the system toggle unless only explicit play/pause is advertised.
-        let explicit: Transport = playing ? .pause : .play
-        let useExplicit = commands?.contains(Transport.toggle.rawValue) == false &&
-            commands?.contains(explicit.rawValue) == true
-        let command: MediaCommand? = canControl ? .send(useExplicit ? explicit : .toggle) : nil
+        let command: MediaCommand? = canControl ? .send(.toggle) : nil
         return playing ? ("pause.fill", "Pause", command) : ("play.fill", "Play", command)
+    }
+
+    // Two system toggles can both act on the same stale playback state.
+    // Resolve the intended direction at press time, even before the next snapshot.
+    var toggleAction: Transport {
+        let action: Transport = playing ? .pause : .play
+        if case .appleEvents(let control) = route {
+            return control.events[action] == nil ? .toggle : action
+        }
+        return commands?.contains(action.rawValue) == true ? action : .toggle
     }
 
     func skipButton(forward: Bool) -> Control {

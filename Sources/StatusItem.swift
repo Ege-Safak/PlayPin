@@ -9,33 +9,49 @@ extension NSEvent {
 @MainActor
 final class PlaybackStatusItem: NSObject {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private let background = CALayer()
+    private var highlight: NSWindow?
     private var monitors: [Any] = []
     private var lastMiddleDown: TimeInterval?
     private var onPress: ((NSEvent?) -> Void)?
+    private var onDismiss: (() -> Void)?
 
     var button: NSStatusBarButton? { item.button }
     var isVisible: Bool { item.isVisible }
 
-    func install(menuFirst: Bool, onPress: @escaping (NSEvent?) -> Void) {
+    var isTracking: Bool {
+        #if compiler(>=6.4)
+        if #available(macOS 27, *) { return item.expandedInterfaceSession != nil }
+        #endif
+        return false
+    }
+
+    var isHighlighted: Bool {
+        if #available(macOS 27, *) { return isTracking || highlight?.isVisible == true }
+        return button?.isHighlighted == true
+    }
+
+    func install(menuFirst: Bool, onPress: @escaping (NSEvent?) -> Void, onDismiss: @escaping () -> Void) {
         self.onPress = onPress
+        self.onDismiss = onDismiss
+        if #available(macOS 27, *) { item.length = 16 }
         item.autosaveName = "PlayPin"
         guard let button else { return }
         button.image = NSImage(systemSymbolName: "play.circle", accessibilityDescription: "Play or pause")?
             .withSymbolConfiguration(.init(pointSize: 15, weight: .medium))
         button.image?.isTemplate = true
         if button.image == nil { button.title = "▶" }
-        updateLabel(menuFirst: menuFirst)
+        update(menuFirst: menuFirst, controlsVisible: false)
         button.target = self
         button.action = #selector(clicked)
         button.sendAction(on: [.leftMouseDown, .rightMouseDown])
-        #if compiler(>=6.4)
-        if #available(macOS 27, *) { item.expandedInterfaceDelegate = self }
-        #endif
 
         monitors = [
-            NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown, .otherMouseUp]) { [weak self] event in
-                self?.handleMiddleClick(event) == true ? nil : event
+            NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .otherMouseUp]) {
+                [weak self] event in
+                guard let self else { return event }
+                // Don't let button tracking clear a visible panel's highlight on mouse-up.
+                if event.isButtonDown { return isHighlighted && handleMenuEvent(event) ? nil : event }
+                return handleMiddleClick(event) ? nil : event
             },
             NSEvent.addGlobalMonitorForEvents(matching: .otherMouseDown) { [weak self] event in
                 self?.handleMiddleClick(event)
@@ -48,27 +64,35 @@ final class PlaybackStatusItem: NSObject {
         monitors.removeAll()
     }
 
-    func updateLabel(menuFirst: Bool) {
+    func update(menuFirst: Bool, controlsVisible: Bool) {
         guard let button else { return }
         button.setAccessibilityLabel(menuFirst ? "PlayPin, Open playback controls" : "PlayPin, Play or pause")
         button.setAccessibilityHelp(menuFirst
             ? "Right-click to play or pause." : "Right-click to open playback controls.")
+
+        guard #available(macOS 27, *) else { button.highlight(controlsVisible); return }
+        #if compiler(>=6.4)
+        if !controlsVisible { item.expandedInterfaceSession?.cancel() }
+        item.expandedInterfaceDelegate = menuFirst || controlsVisible ? self : nil
+        #endif
+
+        if controlsVisible { showHighlight(for: button) }
+        else { highlight?.orderOut(nil) }
     }
 
-    func highlight(_ active: Bool) {
-        guard let button else { return }
-        button.highlight(active)
-        // macOS 27 needs a persistent background for custom popups.
-        guard #available(macOS 27, *), active, let content = button.window?.contentView else {
-            background.removeFromSuperlayer()
-            return
-        }
-        background.frame = button.convert(content.bounds.insetBy(dx: 0, dy: 3), from: content)
-        background.cornerRadius = background.bounds.height / 2
+    private func showHighlight(for button: NSStatusBarButton) {
+        guard !isHighlighted, let frame = button.window?.frame else { return }
+        // The native highlight extends 2 pt beyond each edge of the status item window.
+        let rect = frame.insetBy(dx: -2, dy: max(2, (frame.height - 24) / 2))
+        if highlight == nil { highlight = .menuOverlay() }
+        guard let highlight, let content = highlight.contentView else { return }
+        highlight.setFrame(rect, display: false)
+        content.wantsLayer = true
+        content.layer?.cornerRadius = rect.height / 2
         button.effectiveAppearance.performAsCurrentDrawingAppearance {
-            background.backgroundColor = NSColor.labelColor.withAlphaComponent(0.15).cgColor
+            content.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.15).cgColor
         }
-        button.layer?.insertSublayer(background, at: 0)
+        highlight.orderFrontRegardless()
     }
 
     func contains(_ point: NSPoint) -> Bool {
@@ -103,11 +127,13 @@ final class PlaybackStatusItem: NSObject {
 @available(macOS 27, *)
 extension PlaybackStatusItem: @MainActor NSStatusItemExpandedInterfaceDelegate {
     func statusItem(_ statusItem: NSStatusItem, didBegin session: NSStatusItemExpandedInterfaceSession) {
-        // End the system press highlight so only popup visibility controls the background.
-        session.cancel()
+        // The system draws the highlight for the lifetime of this session.
+        highlight?.orderOut(nil)
         onPress?(nil)
     }
 
-    func statusItemDidEndExpandedInterfaceSession(_ statusItem: NSStatusItem, animated: Bool) {}
+    func statusItemDidEndExpandedInterfaceSession(_ statusItem: NSStatusItem, animated: Bool) {
+        onDismiss?()
+    }
 }
 #endif
