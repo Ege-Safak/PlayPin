@@ -27,17 +27,20 @@ extension MediaCommand {
 }
 
 struct MediaRemote: PlaybackRemote, Sendable {
-    private let adapter: [String]
+    private let contents: NSURL
 
     init(contents: URL = Bundle.main.bundleURL.appendingPathComponent("Contents")) {
-        adapter = ["Resources/mediaremote-adapter.pl", "Frameworks/MediaRemoteAdapter.framework"]
-            .map { contents.appendingPathComponent($0).path }
+        // Resolve the bundle's current path for each process, even after a Finder move.
+        self.contents = CFURLCreateFileReferenceURL(nil, contents as CFURL, nil)?.takeRetainedValue() as NSURL?
+            ?? contents as NSURL
     }
 
     nonisolated private func run(_ args: [String], output: Pipe? = nil) throws -> Process {
+        guard let folder = contents.filePathURL else { throw PlaybackFailure.unavailable }
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-        task.arguments = adapter + args
+        task.arguments = [folder.appendingPathComponent("Resources/mediaremote-adapter.pl").path,
+                          folder.appendingPathComponent("Frameworks/MediaRemoteAdapter.framework").path] + args
         task.standardOutput = output
         task.standardInput = FileHandle.nullDevice
         task.standardError = FileHandle.nullDevice

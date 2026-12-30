@@ -58,17 +58,13 @@ enum PlayerTests {
         precondition(card.artworkPaused, "A rejected command must restore the cover immediately")
         precondition(denied && remote.streamStarts == 2 && remote.streamStops == 1)
         let obsolete = remote.receive!
-        var reportedFailure = false
-        players.onChange = { reportedFailure = players.active?.unavailable == true && players.isConnected }
         obsolete(nil)
-        players.onChange = nil
-        precondition(reportedFailure, "The UI must see the failed stream and pending reconnect together")
         obsolete([session])
-        precondition(players.active?.unavailable == true)
-        card.send(.send(.toggle))
-        precondition(remote.commands.count == 4, "Removed cards must not dispatch")
+        precondition(players.awaitingSnapshot && players.isConnected, "A failed stream must ignore late replies")
         players.connect()
         remote.receive?([])
+        card.send(.send(.toggle))
+        precondition(remote.commands.count == 4, "Removed cards must not dispatch")
         precondition(players.active?.unavailable == false && players.active?.state.hasPlayer == false)
         players.disconnect()
         precondition(!players.isConnected && remote.streamStops == remote.streamStarts)

@@ -38,9 +38,18 @@ PlayPin has no Dock icon. Choose **Open at Login** if you want it to start with 
 
 ## Resource use
 
-PlayPin 0.4 is a **1.1 MB download**.
+The PlayPin 0.5 release is a **1.1 MB download**.
 
-On an M4 Mac running macOS 27.3.1, PlayPin 0.4 averaged **under 0.01% of one CPU core** with the menu closed. Memory use was **13 MB** after launch and settled at **23 MB** after 100 cycles of opening and closing Cards with one paused player.
+PlayPin listens for playback changes while the menu is open. During playback, the seekbar refreshes four times per second. Closing the menu stops the playback helper.
+
+| Menu state | CPU (% of one core) | Memory |
+| --- | ---: | ---: |
+| Closed after launch | <0.01% | 13.1 MB |
+| Cards open during playback (one player with artwork) | 0.95% | 29.3 MB |
+
+After 10 open-and-close cycles, memory settled at **24.3 MB** with the menu closed.
+
+Measured on an M4 Mac running macOS 27.3.1. Figures include PlayPin and its playback helper. Memory is the combined physical footprint. The idle sample lasted 35 seconds. Playback and repeated-opening figures are medians of three runs, with about 12 seconds of playback measured per run.
 
 ## Playback and permissions
 

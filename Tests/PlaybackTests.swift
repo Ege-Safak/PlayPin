@@ -21,7 +21,8 @@ enum PlaybackTests {
         let legacy = updates[0][0]
         precondition(legacy.pid == 101 && legacy.title == "Episode 🎵" && legacy.artist.isEmpty)
         precondition(legacy.duration == 90.5 && legacy.position(at: 102) == 15.25)
-        precondition(legacy.artwork == Data("cover".utf8))
+        precondition(legacy.artwork == Data("cover".utf8) && !legacy.artworkPending)
+        precondition(updates[1][0].artworkPending)
         precondition(updates[1][0].artwork == nil && updates[1][0].position(at: 110) == 15.25)
         precondition(updates[2].isEmpty && updates[5].isEmpty)
         precondition(updates[3][0].primary && updates[3][0].artwork == Data("new".utf8))

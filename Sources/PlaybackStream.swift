@@ -11,6 +11,7 @@ private struct Source: Decodable {
     let title: String?
     let artist: String?
     let artwork: Data?
+    let artworkPending: Bool?
     let keepArtwork: Bool?
     let playing: Bool
     let isLoading: Bool?
@@ -28,7 +29,7 @@ private struct Source: Decodable {
             target: target.isEmpty ? nil : target, primary: primary, selectable: selectable ?? false,
             title: title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
             artist: artist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-            appID: appID, pid: pid, artwork: artwork,
+            appID: appID, pid: pid, artwork: artwork, artworkPending: artworkPending ?? false,
             playing: playing, isLoading: isLoading ?? false,
             duration: duration > 0 && duration < 1_000_000_000 ? duration : 0,
             elapsed: elapsed ?? 0, timestamp: elapsed == nil ? 0 : (epoch > 0 ? epoch : now),

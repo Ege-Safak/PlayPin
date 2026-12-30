@@ -1,6 +1,7 @@
 // A silent session to verify player-specific transport and seek routing.
 #import <MediaPlayer/MediaPlayer.h>
 #import <Foundation/Foundation.h>
+#import <signal.h>
 
 int main(void) {
     @autoreleasepool {
@@ -29,8 +30,17 @@ int main(void) {
             MPNowPlayingInfoPropertyPlaybackRate: @(first ? 1 : 0)
         } mutableCopy];
         if (@available(macOS 15.0, *)) metadata[MPNowPlayingInfoPropertyExcludeFromSuggestions] = @YES;
+        // A test can change this player's queue without making it the system player.
+        signal(SIGUSR1, SIG_IGN);
+        dispatch_source_t change = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR1, 0, dispatch_get_main_queue());
+        dispatch_source_set_event_handler(change, ^{
+            metadata[MPMediaItemPropertyTitle] = @"PlayPin next";
+            info.nowPlayingInfo = metadata;
+        });
+        dispatch_resume(change);
         info.nowPlayingInfo = metadata;
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:12]];
+        dispatch_source_cancel(change);
         info.nowPlayingInfo = nil;
     }
 }

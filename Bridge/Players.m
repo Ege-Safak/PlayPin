@@ -93,7 +93,7 @@ static NSArray *singleSnapshot(void) {
     return item[@"pid"] && hasMedia(item) ? @[item] : @[];
 }
 
-static NSArray *snapshot(void) {
+static NSArray *snapshot(BOOL opening) {
     dispatch_group_t pending = dispatch_group_create();
     __block NSArray *clients;
     __block NSString *primary;
@@ -110,6 +110,8 @@ static NSArray *snapshot(void) {
     if (dispatch_group_wait(pending, deadline())) return nil;
 
     NSMutableArray *items = [NSMutableArray array];
+    NSMutableIndexSet *ready = [NSMutableIndexSet indexSet];
+    dispatch_semaphore_t first = opening && clients.count > 1 ? dispatch_semaphore_create(0) : nil;
     NSMutableSet *seen = [NSMutableSet set];
     for (id client in clients) {
         NSString *key = targetID(client);
@@ -121,28 +123,51 @@ static NSArray *snapshot(void) {
             @"selectable": @(selectable(client)),
             @"pid": @(mr.nowPlayingClientGetProcessIdentifier(client))} mutableCopy];
         item[@"appID"] = parentID(client) ?: bundleID(client);
+        NSUInteger index = items.count;
         [items addObject:item];
 
+        // Callbacks are serial. Mark complete slots in client order, even
+        // when the three replies for each player arrive out of order.
+        __block int remaining = 3;
         dispatch_group_enter(pending);
+        void (^received)(void) = ^{
+            if (--remaining) return;
+            if (hasMedia(item)) {
+                [ready addIndex:index];
+                if (first && ready.count == 1) dispatch_semaphore_signal(first);
+            }
+            dispatch_group_leave(pending);
+        };
         mr.getNowPlayingInfoForPlayer(path, true, callbacks, ^(NSDictionary *info, __unused id artwork) {
             readMetadata(item, info);
-            dispatch_group_leave(pending);
+            received();
         });
-        dispatch_group_enter(pending);
         mr.getPlaybackStateForPlayer(path, callbacks, ^(unsigned int state) {
             item[@"playing"] = state == 1 ? @YES : @NO;
-            dispatch_group_leave(pending);
+            received();
         });
-        dispatch_group_enter(pending);
         mr.getSupportedCommandsForPlayer(path, callbacks, ^(NSArray *commands) {
             item[@"commands"] = enabledCommands(&mr, commands);
-            dispatch_group_leave(pending);
+            received();
         });
     }
-    if (dispatch_group_wait(pending, deadline())) return nil;
-    return [items filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(id item, __unused NSDictionary *bindings) {
-        return hasMedia(item);
-    }]];
+    // On open, give simultaneous replies one frame to arrive together.
+    // A slow player can join later, without a second request for any player.
+    dispatch_time_t limit = deadline();
+    if (first) {
+        // The last callback also wakes a reader with no playable sources.
+        dispatch_group_notify(pending, callbacks, ^{ dispatch_semaphore_signal(first); });
+        if (dispatch_semaphore_wait(first, limit)) return nil;
+        if (dispatch_group_wait(pending, dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_MSEC))) {
+            __block NSArray *early;
+            dispatch_sync(callbacks, ^{ early = [items objectsAtIndexes:ready]; });
+            publish(early);
+            if (dispatch_group_wait(pending, limit)) return early;
+        }
+    } else if (dispatch_group_wait(pending, limit)) {
+        return nil;
+    }
+    return [items objectsAtIndexes:ready];
 }
 
 void adapter_players(void) {
@@ -153,39 +178,48 @@ void adapter_players(void) {
     if (!multiple && !(mr.getNowPlayingApplicationPID && mr.getNowPlayingApplicationIsPlaying && mr.getNowPlayingInfo))
         fail("No supported player API");
 
-    // Coalesce notification bursts and poll for silent background changes.
+    // The helper must also exit if PlayPin dies without closing the stream.
+    pid_t owner = getppid();
+    if (owner <= 1) return;
+    static dispatch_source_t ownerExit;
+    ownerExit = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, owner, DISPATCH_PROC_EXIT, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(ownerExit, ^{ exit(0); });
+    dispatch_resume(ownerExit);
+
+    // One initial read. Changes arriving during a read coalesce into one more.
     dispatch_queue_t reader = dispatch_queue_create("PlayPin.sources", DISPATCH_QUEUE_SERIAL);
     dispatch_source_t changes = dispatch_source_create(DISPATCH_SOURCE_TYPE_DATA_ADD, 0, 0, reader);
-    __block unsigned timeouts = 0;
-    __block BOOL initial = YES;
+    __block BOOL received = NO;
     dispatch_source_set_event_handler(changes, ^{
         @autoreleasepool {
-            NSArray *items = multiple ? snapshot() : singleSnapshot();
-            // A transient timeout leaves the last snapshot intact. On a
-            // persistent stall let the UI show failure and retry its stream.
-            if (items) timeouts = 0;
-            else if (++timeouts == 3) fail("MediaRemote timed out");
+            NSArray *items = multiple ? snapshot(!received) : singleSnapshot();
+            // Only the first timeout is fatal. publish(nil) keeps the last snapshot.
+            if (!items && !received) fail("MediaRemote timed out");
+            received = YES;
             publish(items);
-            // Background artwork can finish loading without a notification.
-            // Check once more without waiting a second for the next poll.
-            if (initial && items.count) {
-                initial = NO;
-                for (NSDictionary *item in items) {
-                    if (!item[@"artworkPending"]) continue;
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), reader, ^{
-                        dispatch_source_merge_data(changes, 1);
-                    });
-                    break;
-                }
-            }
         }
     });
     dispatch_resume(changes);
+    // System notifications alone miss changes to a background player's queue.
+    NSArray *names = @[@"kMRMediaRemoteNowPlayingApplicationDidChangeNotification",
+                       @"kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification",
+                       @"kMRMediaRemoteNowPlayingInfoDidChangeNotification",
+                       @"kMRMediaRemoteSupportedCommandsDidChangeNotification"];
+    if (multiple) {
+        names = [names arrayByAddingObjectsFromArray:@[
+            @"kMRMediaRemoteNowPlayingPlayerDidRegister",
+            @"kMRMediaRemoteNowPlayingPlayerDidUnregister",
+            @"kMRMediaRemoteActivePlayerPathsDidChange",
+            @"_kMRMediaRemotePlayerPlaybackStateDidChangeNotification",
+            @"kMRMediaRemotePlayerIsPlayingDidChangeNotification",
+            @"kMRMediaRemotePlayerNowPlayingInfoDidChangeNotification",
+            @"kMRMediaRemotePlayerSupportedCommandsDidChangeNotification",
+            @"kMRPlayerPlaybackQueueChangedNotification",
+            @"kMRPlayerPlaybackQueueContentItemArtworkChangedNotification"
+        ]];
+    }
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    for (NSString *name in @[@"kMRMediaRemoteNowPlayingApplicationDidChangeNotification",
-                             @"kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification",
-                             @"kMRMediaRemoteNowPlayingInfoDidChangeNotification",
-                             @"kMRMediaRemoteSupportedCommandsDidChangeNotification"]) {
+    for (NSString *name in names) {
         [center addObserverForName:name object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
             dispatch_source_merge_data(changes, 1);
         }];
@@ -193,12 +227,7 @@ void adapter_players(void) {
     if (mr.registerForNowPlayingNotifications) mr.registerForNowPlayingNotifications(callbacks);
     if (mr.setWantsSupportedCommandsChangedNotifications) mr.setWantsSupportedCommandsChangedNotifications(true);
     dispatch_source_merge_data(changes, 1);
-    pid_t owner = getppid();
-    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(__unused NSTimer *timer) {
-        if (getppid() != owner) exit(0); // The app exited without closing its stream.
-        dispatch_source_merge_data(changes, 1);
-    }];
-    CFRunLoopRun();
+    dispatch_main();
 }
 
 // macOS can redirect a player-path command to the active app. Only use the

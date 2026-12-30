@@ -25,6 +25,7 @@ struct Playback: Sendable {
     var appID: String?
     var pid: Int32?
     var artwork: Data?
+    var artworkPending = false
     var playing = false
     var isLoading = false
     var duration: TimeInterval = 0

@@ -29,6 +29,24 @@ enum RemoteTests {
         waitForResponse { received && (!hasPlayer || hasArtwork) }
         cancel()
         precondition(received, "No stream response from the bundled adapter")
+        try movedReader(in: folder)
+    }
+
+    private static func movedReader(in folder: String) throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let copy = root.appendingPathComponent("PlayPin.app")
+        try files.copyItem(at: URL(fileURLWithPath: folder).appendingPathComponent("PlayPin.app"), to: copy)
+        let remote = MediaRemote(contents: copy.appendingPathComponent("Contents"))
+        try files.moveItem(at: copy, to: root.appendingPathComponent("Moved.app"))
+        var received: Bool?
+        let cancel = try remote.stream { received = $0 != nil }
+        defer { cancel() }
+        waitForResponse { received != nil }
+        precondition(received == true, "Moving PlayPin broke the helper path")
+        print("Helper launch after moving the app passed.")
     }
 
     private static func launchPlayer(_ number: Int) throws -> (Process, FileHandle) {
@@ -60,6 +78,13 @@ enum RemoteTests {
             inactive = players?.first { $0.background && matches($0, second) }
         }
         waitForResponse { active != nil && inactive != nil }
+        precondition(second.isRunning && inactive?.title == "PlayPin test")
+        let changedAt = ContinuousClock.now
+        let sent = kill(second.processIdentifier, SIGUSR1)
+        precondition(sent == 0)
+        waitForResponse { inactive?.title == "PlayPin next" }
+        precondition(inactive?.title == "PlayPin next" && active?.title == "PlayPin test")
+        print("Background-only queue change received in \(changedAt.duration(to: .now)).")
         cancel()
         guard let active, let inactive else { fatalError("Expected two registered test players") }
 

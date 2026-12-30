@@ -137,6 +137,7 @@ final class CardsPanel: NSPanel {
         contentView = backdrop
         layoutCards(resetScroll: true)
         backdrop.layoutSubtreeIfNeeded()
+        players.cardsVisible = true
         makeKeyAndOrderFront(nil)
         addChildWindow(shadow, ordered: .below)
         // AppKit otherwise selects the first SwiftUI button (Settings).
@@ -161,6 +162,7 @@ final class CardsPanel: NSPanel {
 
     func hide() {
         guard contentView != nil else { return }
+        players.cardsVisible = false
         removeChildWindow(shadow)
         shadow.orderOut(nil)
         orderOut(nil)

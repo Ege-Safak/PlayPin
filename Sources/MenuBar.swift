@@ -109,30 +109,37 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func openControls() {
-        // Present immediately when the system has already opened the status item.
-        scheduleControls(after: status.isTracking ? 0 : 0.15)
         players.connect()
         outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
             [weak self] event in self?.outsideClick(event)
         }
     }
 
-    // Both first open and style changes must be cancellable during the delay.
-    private func scheduleControls(after delay: TimeInterval) {
-        opening = Timer.scheduledTimer(timeInterval: delay, target: self, selector: #selector(showControls),
-                                       userInfo: nil, repeats: false)
+    private func scheduleControls() {
+        // Background artwork must never hold up a ready player.
+        let track = players.active?.state
+        let waitForCover = settings.style == .cards && track?.artworkPending == true && track?.artwork == nil
+
+        // A complete update can open sooner. Further updates never extend the wait.
+        if let opening {
+            if !waitForCover { opening.fireDate = .now }
+            return
+        }
+        // Enter NSMenu tracking outside the stream callback.
+        opening = Timer.scheduledTimer(timeInterval: waitForCover ? 0.025 : 0, target: self,
+                                       selector: #selector(showControls), userInfo: nil, repeats: false)
     }
 
     private func playbackChanged() {
-        // Open outside the stream callback. Covers can arrive after the first snapshot.
-        if let opening { opening.fireDate = .now }
-        else if let minimalControls { minimalControls.update() }
-        else { panel?.layoutCards() }
+        if let minimalControls { minimalControls.update() }
+        else if panel?.isVisible == true { panel?.layoutCards() }
+        else if players.isConnected { scheduleControls() }
     }
 
     @objc private func showControls() {
         opening = nil
         guard players.isConnected, let button = status.button else { dismiss(); return }
+        guard !players.awaitingSnapshot else { return }
         if settings.style == .minimal { showMenu(in: button); return }
 
         guard let window = button.window, let screen = window.screen else { dismiss(); return }
@@ -166,7 +173,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard players.isConnected else { dismiss(); return }
         if style != settings.style {
             panel?.hide()
-            scheduleControls(after: 0)
+            scheduleControls()
         } else if style == .minimal {
             dismiss()
         } else {

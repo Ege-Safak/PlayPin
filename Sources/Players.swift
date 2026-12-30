@@ -2,6 +2,18 @@ import AppKit
 import Observation
 import SwiftUI
 
+// Brief gaps in a queue and its artwork settle independently. These deadlines
+// only affect what is displayed and never initiate a MediaRemote read.
+private let transitionWindow: Duration = .milliseconds(75)
+
+@MainActor
+private func after(_ delay: Duration, _ action: @escaping @MainActor () -> Void) -> Task<Void, Never> {
+    Task {
+        do { try await Task.sleep(for: delay) } catch { return }
+        action()
+    }
+}
+
 @MainActor @Observable
 final class Player: Identifiable {
     private(set) var state = Playback()
@@ -11,6 +23,9 @@ final class Player: Identifiable {
     private(set) var trackRevision = 0
     @ObservationIgnored fileprivate weak var group: Players?
     @ObservationIgnored private var decodedCover: NSImage?
+    private var transition: (track: Playback, timeout: Task<Void, Never>)? {
+        didSet { oldValue?.timeout.cancel() }
+    }
     private var preview: (playing: Bool, timeout: Task<Void, Never>)? {
         didSet { oldValue?.timeout.cancel() }
     }
@@ -23,15 +38,16 @@ final class Player: Identifiable {
     }
 
     var artworkPaused: Bool { state.hasPlayer && !controls.playing }
+    var details: Playback { transition?.track ?? state }
 
     // Minimal never requests a cover. Decode only when Cards needs one.
     var cover: NSImage? {
-        guard let data = state.artwork else { return nil }
+        guard let data = details.artwork else { return nil }
         if decodedCover == nil { decodedCover = NSImage(data: data) }
         return decodedCover
     }
 
-    fileprivate func update(_ value: Playback, unavailable: Bool) {
+    fileprivate func update(_ value: Playback, unavailable: Bool, visible: Bool = false) {
         self.unavailable = unavailable
         let sameProcess = value.isSameProcess(as: state)
         if !sameProcess || source?.isTerminated == true {
@@ -42,17 +58,34 @@ final class Player: Identifiable {
         if !sameProcess || state.target != value.target {
             showTotal = group?.settings.showsTotal(for: value) ?? false
         }
-        // MediaRemote fetches artwork separately, even mid-track during
-        // seeks and playback changes. Duration can be refined in the meantime.
         let sameTrack = value.isSameTrack(as: state)
         if !sameTrack { trackRevision += 1 }
-        var next = value
-        if sameTrack, !value.title.isEmpty, value.artwork?.isEmpty != false {
-            next.artwork = state.artwork
-        }
-        if state.artwork != next.artwork { decodedCover = nil }
         if let preview, !sameTrack || value.playing == preview.playing { self.preview = nil }
+
+        // A partial update can refer to a different track than the one still
+        // on screen. Only the displayed track has a cover we can reuse.
+        let previous = details
+        let sameDetails = transition == nil ? sameTrack : value.isSameTrack(as: previous)
+        var next = value
+        if next.artwork?.isEmpty == true { next.artwork = nil }
+        if sameDetails, !next.title.isEmpty, next.artwork == nil {
+            next.artwork = previous.artwork
+        }
         state = next
+
+        // Hold title and cover together, without delaying controls or restarting
+        // the deadline on each incomplete update.
+        let losingCover = previous.artwork != nil && next.artwork == nil
+        if visible, sameProcess, !sameDetails, !previous.title.isEmpty, next.title.isEmpty || losingCover {
+            guard transition == nil else { return }
+            transition = (previous, after(transitionWindow) { [weak self] in
+                self?.decodedCover = nil
+                self?.transition = nil
+            })
+        } else {
+            transition = nil
+            if previous.artwork != next.artwork { decodedCover = nil }
+        }
     }
 
     func toggleTime() {
@@ -68,7 +101,13 @@ final class Player: Identifiable {
         group?.send(command, to: self)
     }
 
-    fileprivate func clearPreview() { preview = nil }
+    fileprivate func clearPreview() {
+        preview = nil
+        if transition != nil {
+            transition = nil
+            decodedCover = nil
+        }
+    }
 
     fileprivate func previewPlayback(for command: MediaCommand) -> (() -> Void)? {
         let playing: Bool
@@ -83,9 +122,8 @@ final class Player: Identifiable {
         default: return nil
         }
         guard state.hasPlayer else { return nil }
-        // Some background players only report changes on the next one-second poll.
-        let timeout = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+        // Roll back an unconfirmed press without querying the player again.
+        let timeout = after(.milliseconds(1200)) { [weak self] in
             self?.preview = nil
             self?.group?.onChange?()
         }
@@ -111,19 +149,30 @@ private extension Playback {
 
 @MainActor @Observable
 final class Players {
+    private static let restartDelays: [Duration] = [.milliseconds(50), .milliseconds(250)]
+    static let failureTitle = "Playback helper failed"
+    static let retryHint = "Reopen the menu to retry."
+    static var attemptLimit: Int { restartDelays.count + 1 }
+    private enum Snapshot { case none, ready, unavailable }
     private let remote: any PlaybackRemote
-    private var cancelStream: (() -> Void)?
-    private var generation = 0
-    private var refresh: Task<Void, Never>?
-    private var hasSnapshot = false
+    @ObservationIgnored private var cancelStream: (() -> Void)?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var restarts = 0
+    @ObservationIgnored private var removal: Task<Void, Never>? {
+        didSet { oldValue?.cancel() }
+    }
+    @ObservationIgnored private var snapshot = Snapshot.none
+    @ObservationIgnored var cardsVisible = false
     let settings: Settings
     private(set) var cards: [Player] = []
     var onChange: (() -> Void)?
     var onCommandFailure: ((PlaybackFailure) -> Void)?
-    var isConnected: Bool { cancelStream != nil || refresh != nil }
+    // A failed stream still owns a dismissible menu until the user closes it.
+    var isConnected: Bool { cancelStream != nil || snapshot == .unavailable }
+    var awaitingSnapshot: Bool { cancelStream != nil && snapshot == .none }
 
     // Never substitute a background player for the system client.
-    var active: Player? { cards.first { !$0.state.background } }
+    var active: Player? { cards.first { $0.group != nil && !$0.state.background } }
 
     init(remote: any PlaybackRemote = MediaRemote(), settings: Settings = Settings()) {
         self.remote = remote
@@ -132,8 +181,10 @@ final class Players {
     }
 
     func update(_ states: [Playback], unavailable: Bool = false) {
-        hasSnapshot = !unavailable
-        let items = states.isEmpty ? [Playback()] : states
+        let visible = cardsVisible && snapshot == .ready && !unavailable
+        let openingGap = states.isEmpty && awaitingSnapshot && settings.style == .cards
+        let allowGap = openingGap || (visible && states.count < cards.count && cards.contains { $0.state.hasPlayer })
+        let items = states.isEmpty && !allowGap ? [Playback()] : states
         var remaining = Dictionary(items.lazy.map { ($0.target, $0) }, uniquingKeysWith: { first, _ in first })
         // Keep survivors in their original order, then append new targets in stream order.
         var next = cards.filter { card in
@@ -141,9 +192,24 @@ final class Players {
                 card.group = nil
                 return false
             }
-            card.update(value, unavailable: unavailable)
+            card.group = self
+            card.update(value, unavailable: unavailable, visible: visible)
             return true
         }
+        // Only removals are delayed. A new target replaces the old one immediately.
+        // An empty first reply must not discard the cover before the queue settles.
+        if allowGap && remaining.isEmpty && next.count < cards.count {
+            guard removal == nil else { return }
+            removal = after(openingGap ? .milliseconds(60) : transitionWindow) { [weak self] in
+                guard let self else { return }
+                removal = nil
+                cards.removeAll { $0.group == nil }
+                if cards.isEmpty { update([Playback()]) } else { onChange?() }
+            }
+            return
+        }
+        removal = nil
+        snapshot = unavailable ? .unavailable : .ready
         for item in items {
             guard let value = remaining.removeValue(forKey: item.target) else { continue }
             let card = Player()
@@ -157,16 +223,20 @@ final class Players {
 
     func connect() {
         disconnect()
+        restarts = 0
+        startStream()
+    }
+
+    private func startStream() {
         let id = generation
         do {
             cancelStream = try remote.stream { [weak self] value in
                 guard let self, generation == id else { return }
-                guard let value else { disconnected(); return }
-                // Reopening can show cached cards before the stream catches up.
-                withTransaction(\.disablesAnimations, !hasSnapshot) { update(value) }
+                guard let value else { streamFailed(); return }
+                withTransaction(\.disablesAnimations, awaitingSnapshot) { update(value) }
             }
         } catch {
-            disconnected()
+            streamFailed()
         }
     }
 
@@ -174,26 +244,24 @@ final class Players {
     // the next stream replaces it, including an explicit empty session list.
     func disconnect() {
         generation += 1
-        hasSnapshot = false
+        snapshot = .none
         for card in cards { card.clearPreview() }
-        refresh?.cancel()
-        refresh = nil
+        removal = nil
         cancelStream?()
         cancelStream = nil
     }
 
-    private func disconnected() {
+    private func streamFailed() {
         disconnect()
-        reconnect(after: .seconds(3))
-        update([], unavailable: true)
-    }
-
-    private func reconnect(after delay: Duration) {
-        refresh?.cancel()
-        refresh = Task { [weak self] in
-            do { try await Task.sleep(for: delay) } catch { return }
-            self?.connect()
+        // Limit restarts even if a broken helper sends one snapshot before each exit.
+        guard restarts < Self.restartDelays.count else {
+            update([], unavailable: true)
+            return
         }
+        let delay = Self.restartDelays[restarts]
+        restarts += 1
+        let retry = after(delay) { [weak self] in self?.startStream() }
+        cancelStream = { retry.cancel() }
     }
 
     func handleShortcut(_ event: NSEvent, menu: NSMenu? = nil, dismiss: (() -> Void)? = nil) -> Bool {
@@ -214,11 +282,12 @@ final class Players {
         return true
     }
 
-    // Menu bar and Minimal buttons follow the system player. Cached cards can
-    // be visible before the first snapshot, but can't tell us which way to toggle.
+    // Menu bar and Minimal buttons follow the system player. Only a current
+    // snapshot can tell us which way to toggle.
     func send(_ requested: MediaCommand?, to card: Player? = nil, onFailure: (() -> Void)? = nil) {
+        guard !awaitingSnapshot || restarts == 0 else { return }
         let destination = card?.state ?? Playback()
-        let player = hasSnapshot ? (card ?? active) : nil
+        let player = snapshot == .ready ? (card ?? active) : nil
         guard var command = (player?.state ?? destination).resolved(requested) else { return }
         if command == .send(.toggle), let player {
             command = .send(player.controls.toggleAction)
@@ -227,16 +296,14 @@ final class Players {
         let id = generation
         remote.send(command, for: destination) { [weak self] failure in
             guard let self, generation == id else { return }
-            guard let failure else {
-                // Allow time for a first-use permission dialog before refreshing
-                // players that don't broadcast a new timestamp after seeking.
-                if case .seek = command, cancelStream != nil { reconnect(after: .milliseconds(850)) }
-                return
-            }
+            guard let failure else { return }
             rollback?()
             onFailure?()
             onCommandFailure?(failure)
-            if cancelStream != nil { connect() }
+            if cancelStream != nil {
+                disconnect()
+                startStream()
+            }
         }
     }
 }

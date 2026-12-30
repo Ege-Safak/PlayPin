@@ -25,22 +25,23 @@ struct PlayerCard: View {
     static let cornerRadius: CGFloat = 24
     static let settingsFrame = CGRect(x: size.width - 32, y: 3, width: 24, height: 24)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var lastCover: NSImage?
     let player: Player
     let multiple: Bool
     let showSettings: (() -> Void)?
     let openPlayer: () -> Void
 
     private var title: String {
-        if player.unavailable { return "Playback Unavailable" }
-        if !player.state.title.isEmpty { return player.state.title }
-        if !player.state.hasPlayer { return "Not Playing" }
-        return player.source?.localizedName ?? (player.state.playing ? "Now Playing" : "Not Playing")
+        if player.unavailable { return Players.failureTitle }
+        let track = player.details
+        if !track.title.isEmpty { return track.title }
+        if !track.hasPlayer { return "Not Playing" }
+        return player.source?.localizedName ?? (track.playing ? "Now Playing" : "Not Playing")
     }
 
     private var artist: String {
-        if !player.state.artist.isEmpty { return player.state.artist }
-        return player.state.title.isEmpty ? "" : player.source?.localizedName ?? ""
+        let track = player.details
+        if !track.artist.isEmpty { return track.artist }
+        return track.title.isEmpty ? "" : player.source?.localizedName ?? ""
     }
 
     var body: some View {
@@ -87,7 +88,10 @@ struct PlayerCard: View {
             artwork
             VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: title).bold()
-                if !artist.isEmpty {
+                if player.unavailable {
+                    Text("Tried \(Players.attemptLimit) times.").foregroundStyle(Self.secondaryText)
+                    Text(Players.retryHint).foregroundStyle(Self.secondaryText)
+                } else if !artist.isEmpty {
                     Text(verbatim: artist)
                         .foregroundStyle(Self.secondaryText)
                 }
@@ -104,23 +108,17 @@ struct PlayerCard: View {
         let paused = player.artworkPaused
         let cover = player.cover
         return ZStack {
-            Color.white.opacity(0.10)
-            if let cover = cover ?? lastCover {
+            if let cover {
                 Image(nsImage: cover).resizable().interpolation(.high).scaledToFill()
-            } else {
-                Image(systemName: "music.note")
-                    .font(.system(size: 26, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.52))
+                    .contentTransition(.opacity)
+                    .transition(.opacity)
+            } else if player.unavailable {
+                Image(systemName: "exclamationmark.triangle").font(.title2)
             }
         }
-        // Metadata can lead the image by one MediaRemote poll. A new cover cancels the wait.
-        .task(id: cover) {
-            if cover == nil, lastCover != nil {
-                do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
-            }
-            lastCover = cover
-        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: cover.map(ObjectIdentifier.init))
         .frame(width: 55, height: 55)
+        .background(Color(white: 0.23))
         .clipShape(shape)
         .contentShape(shape)
         .onTapGesture(perform: openPlayer)
@@ -196,7 +194,7 @@ private struct Scrubber: View {
                 .accessibilityLabel("Playback position")
                 .accessibilityValue(state.duration > 0 ? "\(elapsed) of \(Playback.clock(state.duration))" : "Unavailable")
                 .accessibilityAdjustableAction { direction in
-                    player.send(state.seek(by: direction == .increment ? 5 : -5, from: position))
+                    player.send(player.state.seek(by: direction == .increment ? 5 : -5, from: drag))
                 }
             Button(action: player.toggleTime) {
                 Text(verbatim: label)
@@ -214,11 +212,11 @@ private struct Scrubber: View {
         .lineLimit(1)
         .minimumScaleFactor(0.85)
         .foregroundStyle(PlayerCard.secondaryText)
-        // Sleep between ticks so a moving scrubber doesn't keep the display link active.
+        // Refresh the display at 4 Hz. Gestures use the playback position at press time.
         .task(id: running) {
             while running && !Task.isCancelled {
                 now = Date().timeIntervalSince1970
-                try? await Task.sleep(for: .milliseconds(100))
+                try? await Task.sleep(for: .milliseconds(250))
             }
         }
     }
@@ -251,7 +249,7 @@ private struct Scrubber: View {
                         transaction.disablesAnimations = true
                         // Keep the press time through mouse-up, even if GestureState resets first.
                         if value == nil && scrubFromCurrent {
-                            scrubStart = player.state.position(at: now)
+                            scrubStart = player.state.position(at: Date().timeIntervalSince1970)
                         }
                         value = target(event)
                     }

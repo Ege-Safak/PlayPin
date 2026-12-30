@@ -81,7 +81,7 @@ final class PlaybackStatusItem: NSObject {
     }
 
     private func showHighlight(for button: NSStatusBarButton) {
-        guard !isHighlighted, let frame = button.window?.frame else { return }
+        guard highlight?.isVisible != true, let frame = button.window?.frame else { return }
         // The native highlight extends 2 pt beyond each edge of the status item window.
         let rect = frame.insetBy(dx: -2, dy: max(2, (frame.height - 24) / 2))
         if highlight == nil { highlight = .menuOverlay() }
@@ -90,7 +90,9 @@ final class PlaybackStatusItem: NSObject {
         content.wantsLayer = true
         content.layer?.cornerRadius = rect.height / 2
         button.effectiveAppearance.performAsCurrentDrawingAppearance {
-            content.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.15).cgColor
+            // AppKit already supplies about 12% during native tracking. Right-click starts clear.
+            let opacity: CGFloat = isTracking ? 0.03 : 0.15
+            content.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(opacity).cgColor
         }
         highlight.orderFrontRegardless()
     }
@@ -127,7 +129,7 @@ final class PlaybackStatusItem: NSObject {
 @available(macOS 27, *)
 extension PlaybackStatusItem: @MainActor NSStatusItemExpandedInterfaceDelegate {
     func statusItem(_ statusItem: NSStatusItem, didBegin session: NSStatusItemExpandedInterfaceSession) {
-        // The system draws the highlight for the lifetime of this session.
+        // Clear any full-strength highlight before native tracking takes over.
         highlight?.orderOut(nil)
         onPress?(nil)
     }

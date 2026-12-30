@@ -47,12 +47,12 @@ final class MinimalControls: NSView {
         let header = NSMenuItem()
         header.view = self
         menu.insertItem(header, at: 0)
-        menu.insertItem(notice, at: 1)
 
-        // AppKit positions the content inside the menu's top padding.
+        // Measure AppKit's padding before adding a visible failure notice.
         let anchor = window.menuBarAnchor(on: screen)
         let padding = (menu.size.height - bounds.height) / 2
         let y = anchor.y - 1 - padding
+        menu.insertItem(notice, at: 1)
 
         func present() {
             let rtl = NSApp.userInterfaceLayoutDirection == .rightToLeft
@@ -85,9 +85,16 @@ final class MinimalControls: NSView {
     }
 
     func update() {
-        let state = players.active?.controls ?? Playback()
+        let active = players.active
+        let failed = active?.unavailable == true
+        if failed {
+            notice.title = "\(Players.failureTitle) \(Players.attemptLimit) times. \(Players.retryHint)"
+            notice.isHidden = false
+        }
+        let state = active?.controls ?? Playback()
         previous.configure(state.skipButton(forward: false))
         toggle.configure(state.toggleButton, size: 16)
+        if failed { toggle.isEnabled = false }
         next.configure(state.skipButton(forward: true))
     }
 }

@@ -37,6 +37,7 @@ final class MenuTests {
             precondition(button.image?.isTemplate == true)
             await checkShortcutsAndOpening()
             await checkReopening()
+            await checkFirstFrame()
             await checkArtwork()
             await checkScrubbing()
             await checkTransport()
@@ -205,6 +206,20 @@ final class MenuTests {
         precondition(remote.commands.isEmpty)
     }
 
+    func checkQuit(_ menu: NSMenu) {
+        let quit = menu.items.last!
+        precondition(quit.target === NSApp && quit.action == #selector(NSApplication.terminate(_:)))
+        precondition(quit.keyEquivalent == "q" && quit.keyEquivalentModifierMask == .command)
+        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+            let title = quit.attributedTitle!
+            precondition(title.string == "Quit PlayPin\u{2002}\(version)")
+            let color = title.attribute(.foregroundColor, at: title.length - 1, effectiveRange: nil) as? NSColor
+            precondition(color == .tertiaryLabelColor)
+        } else {
+            precondition(quit.title == "Quit PlayPin")
+        }
+    }
+
     func checkExpanded(_ menu: NSMenu) {
         let controls = menu.items[0].view as! MinimalControls
         capture(controls.window!, name: "expanded")
@@ -215,7 +230,7 @@ final class MenuTests {
         precondition(styles.item(withTitle: "Minimal")?.state == .on)
         precondition(menu.item(withTitle: "Drag to Scrub") == nil)
         precondition(menu.item(withTitle: "Show Menu on Click")?.state == .on)
-        precondition(menu.item(withTitle: "Quit PlayPin")?.target === NSApp)
+        checkQuit(menu)
 
         // Selecting the action directly misses a submenu clipped by the parent.
         let parent = controls.window!
@@ -487,12 +502,18 @@ final class MenuTests {
         precondition(!panel.isVisible && remote.streamStarts == 2)
         precondition(!menu.status.isHighlighted, "Waiting for metadata should not highlight the status item")
         obsolete([])
+        // Outlast the old fallback even when the system isn't tracking the status item.
+        try? await Task.sleep(for: .milliseconds(200))
+        precondition(!panel.isVisible, "Cards exposed the previous session before the first reply")
         precondition(menu.players.active === minimalPlayer)
         var metadata = one
         metadata.artwork = nil
+        metadata.artworkPending = true
+        remote.receive?([])
+        precondition(menu.players.awaitingSnapshot && !panel.isVisible)
         remote.receive?([metadata])
         await waitUntil { panel.isVisible }
-        precondition(panel.isVisible && menu.players.active?.cover === cover)
+        precondition(menu.players.active?.cover === cover, "An initial queue gap discarded the same-track cover")
         remote.receive?([one])
         remote.receive?([metadata])
         precondition(menu.players.active?.cover === cover)
@@ -536,6 +557,129 @@ final class MenuTests {
         print("One shared stream, primary changes, delayed artwork, repeat click, outside click and cancelled open passed.")
     }
 
+    func checkFirstFrame() async {
+        remote.autoPublish = false
+        defer { remote.autoPublish = true }
+        func reopen() async {
+            statusClick()
+            await waitUntil { !panel.isVisible }
+            statusClick()
+            await waitUntil { menu.players.isConnected }
+        }
+
+        await reopen()
+        remote.receive?([])
+        await waitUntil { panel.isVisible }
+        precondition(menu.players.active?.state.hasPlayer == false)
+
+        await reopen()
+        try? await Task.sleep(for: .milliseconds(200))
+        precondition(!panel.isVisible, "The last empty session flashed Not Playing")
+        var pending = two
+        pending.artworkPending = true
+        let ready = ContinuousClock.now
+        remote.receive?([one, pending])
+        await waitUntil { panel.isVisible }
+        precondition(ready.duration(to: .now) < .milliseconds(75), "A background cover delayed the active card")
+        precondition(menu.players.cards[0].cover != nil && menu.players.cards[1].cover == nil)
+        let host = scroll.documentView
+        pending.artworkPending = false
+        pending.artwork = one.artwork
+        remote.receive?([one, pending])
+        precondition(scroll.documentView === host && panel.frame.height == 2 * PlayerCard.size.height)
+        precondition(menu.players.cards[1].cover != nil)
+
+        await reopen()
+        var missing = one
+        missing.title = "Another track"
+        missing.artwork = nil
+        missing.artworkPending = true
+        let start = ContinuousClock.now
+        remote.receive?([missing])
+        await waitUntil { panel.isVisible }
+        precondition(start.duration(to: .now) < .milliseconds(125), "A pending cover held up Cards")
+        precondition(menu.players.active?.cover == nil && menu.players.active?.state.title == missing.title)
+
+        await reopen()
+        let starts = remote.streamStarts
+        let failed = remote.receive!
+        failed(nil)
+        await waitUntil { remote.streamStarts == starts + 1 }
+        failed([two])
+        precondition(menu.players.awaitingSnapshot && !panel.isVisible)
+        remote.receive?([one, two])
+        await waitUntil { panel.isVisible }
+        let active = menu.players.active!
+        let hostAfterRestart = scroll.documentView
+        remote.receive?(nil)
+        await waitUntil { remote.streamStarts == starts + 2 }
+        precondition(menu.players.active === active && scroll.documentView === hostAfterRestart)
+        remote.receive?([one, two])
+        precondition(menu.players.cards.count == 2 && menu.players.active === active)
+        remote.receive?(nil)
+        await waitUntil { menu.players.active?.unavailable == true }
+        precondition(panel.isVisible && remote.streamStarts == starts + 2)
+        await reopen()
+        remote.receive?(nil)
+        await waitUntil { remote.streamStarts == starts + 4 }
+        remote.receive?(nil)
+        panel.cancelOperation(nil)
+        try? await Task.sleep(for: .milliseconds(350))
+        precondition(!menu.players.isConnected && remote.streamStarts == starts + 4, "Dismissal restarted the helper")
+        statusClick()
+        await waitUntil { menu.players.isConnected }
+        remote.receive?([one])
+        await waitUntil { panel.isVisible }
+        await checkTrackChanges()
+        print("Fresh Cards on reopen, pending background artwork, missing covers and stream failure passed.")
+    }
+
+    func checkTrackChanges() async {
+        let card = menu.players.active!
+        let original = card.cover!
+        let commands = remote.commands.count
+        var partial = one
+        partial.title = ""
+        remote.receive?([partial])
+        precondition(card.details.title == one.title, "A title gap flashed the source name")
+        partial.artwork = nil
+        remote.receive?([partial])
+        partial.title = one.title
+        remote.receive?([partial])
+        precondition(card.cover === original, "A brief title gap lost the current cover")
+        remote.receive?([])
+        try? await Task.sleep(for: .milliseconds(40))
+        precondition(menu.players.cards.first === card && card.cover === original)
+        card.togglePlayback()
+        precondition(remote.commands.count == commands, "A disappearing card sent a command")
+
+        var next = one
+        next.title = "New title"
+        next.artwork = nil
+        next.artworkPending = true
+        remote.receive?([next])
+        precondition(menu.players.active === card && card.state.title == next.title)
+        precondition(card.details.title == one.title && card.cover === original)
+        remote.receive?([next])
+        precondition(card.details.title == one.title && card.cover === original)
+        next.artwork = NSImage(systemSymbolName: "moon.fill", accessibilityDescription: nil)!.tiffRepresentation!
+        next.artworkPending = false
+        remote.receive?([next])
+        precondition(card.details.title == next.title && card.cover != nil && card.cover !== original)
+        try? await Task.sleep(for: .milliseconds(100))
+        precondition(menu.players.active === card && card.details.title == next.title && card.cover != nil)
+
+        next.title = "Without artwork"
+        next.artwork = nil
+        remote.receive?([next])
+        await waitUntil { card.details.title == next.title }
+        precondition(card.cover == nil, "A new title inherited the previous cover")
+        remote.receive?([])
+        await waitUntil { menu.players.active?.state.hasPlayer == false }
+        remote.receive?([one])
+        print("Queue gaps, detached controls and matching title and artwork passed.")
+    }
+
     func checkArtwork() async {
         // Exercise dismissal with a focused control, as when keyboard
         // navigation is enabled in macOS.
@@ -544,7 +688,8 @@ final class MenuTests {
         precondition(panel.firstResponder === panel, "Opening Cards must not select the gear")
         panel.selectNextKeyView(nil)
         var inspected = false
-        inspectMenu(.settings) { gear in
+        inspectMenu(.settings) { [self] gear in
+            checkQuit(gear)
             precondition(gear.item(withTitle: "Player Style") != nil)
             inspected = true
         }
@@ -687,6 +832,10 @@ final class MenuTests {
         precondition(scroll.documentView === host && host.rootView.players.cards.count == 2)
         checkPanelCorners(panel)
         precondition(menu.players.cards.allSatisfy { !$0.showTotal })
+        let background = menu.players.cards[1]
+        remote.receive?([one])
+        remote.receive?([one, two])
+        precondition(menu.players.cards[1] === background, "A background queue gap recreated the card")
         let countBeforeTime = remote.commands.count
         click(x: 254, y: 247.5)
         await waitUntil { menu.players.cards.last?.showTotal == true }
@@ -743,7 +892,7 @@ final class MenuTests {
         precondition(remote.commands.count == beforeInactive + 4, "Unroutable commands must not hit the active app")
         print("Browser controls across primary changes and unroutable session protection passed.")
         remote.receive?([one])
-        precondition(panel.frame == original)
+        await waitUntil { panel.frame == original }
         checkPanelCorners(panel)
         var overflow = (1...10).map { Playback(target: String($0), title: "Card \($0)") }
         overflow.append(two)
@@ -827,6 +976,7 @@ final class MenuTests {
         precondition(!settings.menuFirst)
         await checkMinimalKeyboard()
         await checkMinimalDismissal()
+        await checkMinimalFailure()
         // A quit action can run before the Minimal popup returns. Exercise
         // teardown here so a late adapter message cannot revive a session.
         remote.sessions = [one]
@@ -842,5 +992,24 @@ final class MenuTests {
         await waitUntil { app.delegate == nil && menu.openMenu == nil }
         precondition(!menu.status.isHighlighted)
         precondition(remote.streamStops == remote.streamStarts, "An adapter was left running")
+    }
+
+    func checkMinimalFailure() async {
+        remote.autoPublish = false
+        defer { remote.autoPublish = true }
+        let starts = remote.streamStarts
+        statusClick(right: true)
+        for attempt in 1...3 {
+            await waitUntil { remote.streamStarts == starts + attempt }
+            remote.receive?(nil)
+        }
+        var checked = false
+        inspectMenu(.compact) { popup in
+            let notice = popup.items[1]
+            precondition(!notice.isHidden && notice.title.contains(Players.retryHint))
+            checked = true
+        }
+        await waitUntil { checked && !menu.players.isConnected }
+        precondition(remote.streamStarts == starts + 3)
     }
 }

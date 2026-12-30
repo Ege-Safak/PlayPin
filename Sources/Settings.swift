@@ -83,8 +83,15 @@ final class Settings: NSObject {
         login.target = self
         login.state = pending ? .mixed : status == .enabled ? .on : .off
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit PlayPin", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-            .target = NSApp
+        let quit = menu.addItem(withTitle: "Quit PlayPin", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.target = NSApp
+        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+            let title = NSMutableAttributedString(string: quit.title)
+            title.append(NSAttributedString(string: "\u{2002}\(version)",
+                                            attributes: [.foregroundColor: NSColor.tertiaryLabelColor]))
+            quit.setAccessibilityLabel(quit.title)
+            quit.attributedTitle = title
+        }
         return menu
     }
 
